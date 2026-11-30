@@ -1,5 +1,14 @@
 # IMPACT: BEYOND
 
+## Fab — actualización del 30/11/2026
+
+[Catálogo maestro](docs/FAB_CATALOGO_MAESTRO.csv): **127 URLs únicas** (120 anteriores + 7 nuevas Free público), 12 SELECCIONAR, 25 PROBAR, 65 RESERVAR, 25 DESCARTAR. [Lote 07](docs/FAB_AUDITORIA_LOTE07_2026-11-30.md) documenta las fichas, seis revalidaciones y tres ofertas oficiales. Los totales inferiores son históricos; no se revalidaron todos los precios antiguos. No equivale a compatibilidad probada ni propiedad.
+
+**Prioridad P0 sin cambio:** City Street Props (10–20 objetos) y una fachada Modular Urban houses; ambos Free revalidado. **P1 condicionado:** [Chaos Debris Optimizer Lite](https://www.fab.com/listings/de1ca24e-0a5a-421a-9ff7-243b8f4c5c4a) declara UE5.7/5.8 Windows x64; comparar con limpieza nativa solo si el perfil demuestra cuello de botella, colecciones planas sin clusters, no sustituir Chaos ni alterar colisiones/reset. [Junkyard](https://www.fab.com/listings/a984aac1-d20f-4232-8ce8-212e1695aaf6) contiene 96 objetos FBX, escena UE5.4–5.6; 3–5 mallas industriales si faltan, sin importar escena completa. Dragonfly, Sakura Dragon y muestra de 24 SFX en reserva. Realistic Atmosphere (fin de vida) y Yellow Drum Body Robot descartados. Mantener el planeta, vuelo y build S1–S7 existentes; sin cambios de gameplay.
+
+[Ofertas oficiales](https://www.fab.com/limited-time-free): Absorption FX, Post-Apocalyptic Factory y Advanced Companion Drone siguen hasta 01/12/2026 09:59 ET (10:59 RD). Al vencer, bloquear cualquier nueva adquisición que no tenga gratuidad confirmada o propiedad demostrada; no afirmar pérdida de licencia de productos ya reclamados. Factory Environment Collection, Junkyard y Niagara Examples son alternativas. Sin acceso al navegador de origen, Mi biblioteca ni editor: nuevos estados NO_VERIFICADO/NO_VERIFICADO/NO_EJECUTADO; conservar evidencia anterior. No reclamar, comprar, descargar, instalar, entrenar IA ni enviar archivos NoAI a generadores. RD$0, privado/offline; reutilizar lo máximo y crear lo mínimo.
+
+
 ## Recursos Fab — actualización del 27/11/2026
 
 [Catálogo maestro](docs/FAB_CATALOGO_MAESTRO.csv): **120 URLs únicas**, 12 SELECCIONAR, 23 PROBAR, 62 RESERVAR, 23 DESCARTAR. [Lote 06](docs/FAB_AUDITORIA_LOTE06_2026-11-27.md): +15 fichas con Free público, incluyendo una variante del mismo Teuthisan ya catalogado; 4 ensayos opcionales, 10 reservas, 1 descarte. Totales inferiores históricos. No es compatibilidad UE5.8 verificada ni inventario de propiedad; no se revalidaron todos los precios históricos. No reclamar, comprar, descargar, instalar ni modificar build desde esta auditoría.
