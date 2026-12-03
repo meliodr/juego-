@@ -1,0 +1,2023 @@
+import * as THREE from 'three';
+import {
+  CarryContacts,
+  GameSettings,
+  HeroMotionState,
+  SharedPhysicsProp,
+  SurfaceType,
+} from '../types';
+import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
+import { KeybindManager } from '../config/keybinds';
+import { CollisionWorld } from '../world/collision';
+import { DestructibleItem, DestructibleSystem } from '../world/destructibles';
+import {
+  PLANET_RADIUS,
+  SEA_LEVEL,
+  UP_Y,
+  getCentralStartWorldPos,
+  getPlanetElevation,
+  getUpAt,
+  parallelTransportForward,
+} from '../world/planet';
+import { HeroCharacter } from '../character/heroRig';
+import { OpticBlastEffect } from '../character/opticBlast';
+import { VfxManager } from '../character/vfx';
+import { CameraRig } from './cameraRig';
+import { VehicleSystem, UnifiedVehicle } from './vehicles';
+import { EnemySystem, EnemyUnit } from './enemies';
+import { NpcSystem, NpcAgent } from './npcSystem';
+import { GamepadSnapshot } from './gamepad';
+import { SoundEngine } from '../audio/soundEngine';
+
+export type HeldItem =
+  | { kind: 'vehicle'; ref: UnifiedVehicle }
+  | { kind: 'prop'; ref: SharedPhysicsProp }
+  | { kind: 'enemy'; ref: EnemyUnit }
+  | { kind: 'civilian'; ref: NpcAgent }
+  | { kind: 'caught_bolt'; mesh: THREE.Mesh; pos: THREE.Vector3 };
+
+export interface PlayerCallbacks {
+  onHighSpeedCollision?: () => void;
+  onImpactLanding?: (pos: THREE.Vector3, surface: SurfaceType) => void;
+}
+
+export class PlayerController {
+  public readonly position = new THREE.Vector3();
+  public readonly prevPosition = new THREE.Vector3();
+  public readonly velocity = new THREE.Vector3();
+  public readonly heroUp = new THREE.Vector3(0, 0, 1);
+  public readonly heroForward = new THREE.Vector3(0, 1, 0);
+  public readonly heroQuat = new THREE.Quaternion();
+  public readonly prevHeroQuat = new THREE.Quaternion();
+
+  public motionState: HeroMotionState = 'reposo';
+  public isFlying = false;
+  public speedLevel: 1 | 2 | 3 | 4 | 5 = GAMEPLAY_CONFIG.flight.defaultLevel;
+  public isGrounded = true;
+  public currentSurface: SurfaceType = 'concrete';
+  public isBoosting = false;
+  public isBraking = false;
+  public isAiming = false;
+  public isShielding = false;
+  public heldItem: HeldItem | null = null;
+  public isChargingThrow = false;
+  public throwCharge = 0;
+  public isChargingJump = false;
+  public jumpCharge = 0;
+  public grabPrompt: string | null = null;
+  public catchPrompt: string | null = null;
+  public pushPrompt: string | null = null;
+  public heroHp = 100;
+  public readonly heroMaxHp = 100;
+  public comboCount = 0;
+  public isInCombat = false;
+  public lockedTarget: EnemyUnit | null = null;
+  public laserActive = false;
+  public laserHeat = 0;
+  public laserOverheated = false;
+  private laserTick = 0;
+  private gamepadLaserHeld = false;
+  private gamepadJumpHeld = false;
+  private gamepadThrowCharging = false;
+  private mouseAimHeld = false;
+  private lockOccludedTime = 0;
+  private readonly opticBlast: OpticBlastEffect;
+  private readonly laserOrigin = new THREE.Vector3();
+  private readonly laserDirection = new THREE.Vector3();
+  private laserContact = false;
+  private laserElapsed = 0;
+  private readonly attackDirection = new THREE.Vector3();
+  private readonly laserEnd = new THREE.Vector3();
+
+  private readonly scene: THREE.Scene;
+  private readonly hero: HeroCharacter;
+  private readonly collision: CollisionWorld;
+  private readonly cameraRig: CameraRig;
+  private readonly vfx: VfxManager;
+  private readonly vehicles: VehicleSystem;
+  private readonly destructibles: DestructibleSystem;
+  private readonly enemies: EnemySystem;
+  private readonly npcs: NpcSystem;
+  private readonly sound: SoundEngine;
+  private readonly keybinds: KeybindManager;
+  private readonly callbacks: PlayerCallbacks;
+
+  private readonly trajectoryLine: THREE.Line;
+  private readonly keys = new Set<string>();
+  private physicsAccum = 0;
+  private takeoffTimer = 0;
+  private landingTimer = 0;
+  private landingIntensity: 'soft' | 'fast' | 'impact' = 'soft';
+  private isImpactDiving = false;
+  private impactRecoveryTimer = 0;
+  private impactRecoveryTotal = GAMEPLAY_CONFIG.impactSlam.recoverySec;
+  private fallPeakR = PLANET_RADIUS + 6;
+  private throwReleaseTimer = 0;
+  private footstepTimer = 0;
+  private trailTimer = 0;
+  private collisionCooldown = 0;
+  private readonly breachFragments = new Set<string>();
+  private breachFragmentTimer = 0;
+  private vehicleBumpCooldown = 0;
+  private coyoteTimer = 0;
+  private jumpBufferTimer = 0;
+  private jumpHoldTimer = 0;
+  private groundSupportColliderId: string | null = null;
+  private boostRamp = 0;
+  private readonly prevForwardSnap = new THREE.Vector3(0, 1, 0);
+  private turnRate = 0;
+  private groundSlope = 0;
+  private flightInputHoldTime = 0;
+  private lastHorizSpeed = 0;
+  private accelForward = 0;
+
+  private hitReactTimer = 0;
+  private hitReactDuration = 0.28;
+  private readonly hitReactDir = new THREE.Vector3();
+
+  private combatState: 'none' | 'light' | 'charged' | 'dodge' | 'rush' = 'none';
+  private combatTimer = 0;
+  private combatDuration = 0.25;
+  private combatHitApplied = false;
+  private bufferedStrike:'light'|'charged'|null=null;
+  private comboStep = 0;
+  private comboResetTimer = 0;
+  private dodgeIframes = 0;
+  private meleeHoldTimer = 0;
+  private isHoldingLeftMouse = false;
+  private lastCombatTime = -99;
+  private attackCounter = 0;
+
+  // Scratch vectors (zero GC allocations)
+  private readonly _camFwdFlat = new THREE.Vector3();
+  private readonly _camRightFlat = new THREE.Vector3();
+  private readonly _camLook3D = new THREE.Vector3();
+  private readonly _wishDir = new THREE.Vector3();
+  private readonly _velTan = new THREE.Vector3();
+  private readonly _surfVel = new THREE.Vector3();
+  private readonly _delta = new THREE.Vector3();
+  private readonly _right = new THREE.Vector3();
+  private readonly _fwd = new THREE.Vector3();
+  private readonly _mat4 = new THREE.Matrix4();
+  private readonly _renderPos = new THREE.Vector3();
+  private readonly _renderUp = new THREE.Vector3();
+  private readonly _renderFwd = new THREE.Vector3();
+  private readonly _renderRight = new THREE.Vector3();
+  private readonly _desiredCarry = new THREE.Vector3();
+  private readonly _releasePos = new THREE.Vector3();
+  private readonly _carryPreviousPosition = new THREE.Vector3();
+  private readonly _carryRotation = new THREE.Quaternion();
+  private readonly _carryPreviousRotation = new THREE.Quaternion();
+  private readonly _carryTargetRotation = new THREE.Quaternion();
+  private readonly _carryUp = new THREE.Vector3();
+  private readonly _carryHalf = new THREE.Vector3();
+  private readonly _carryIgnore = new Set<string>();
+  private readonly carryContactOffset = new THREE.Vector3();
+  private readonly presentedGrip: CarryContacts = [new THREE.Vector3(), new THREE.Vector3()];
+  private hasPresentedGrip = false;
+  private readonly _centerScratch = new THREE.Vector3();
+  private readonly _crossTmp = new THREE.Vector3();
+  private readonly _aheadPt = new THREE.Vector3();
+  private readonly _prevUp = new THREE.Vector3();
+  private readonly _invQuat = new THREE.Quaternion();
+  private readonly _heroRight = new THREE.Vector3();
+
+  constructor(
+    scene: THREE.Scene,
+    hero: HeroCharacter,
+    collision: CollisionWorld,
+    cameraRig: CameraRig,
+    vfx: VfxManager,
+    vehicles: VehicleSystem,
+    destructibles: DestructibleSystem,
+    enemies: EnemySystem,
+    npcs: NpcSystem,
+    sound: SoundEngine,
+    keybinds: KeybindManager,
+    callbacks: PlayerCallbacks = {}
+  ) {
+    this.scene = scene;
+    this.hero = hero;
+    this.collision = collision;
+    this.cameraRig = cameraRig;
+    this.vfx = vfx;
+    this.vehicles = vehicles;
+    this.destructibles = destructibles;
+    this.enemies = enemies;
+    this.npcs = npcs;
+    this.sound = sound;
+    this.keybinds = keybinds;
+    this.callbacks = callbacks;
+
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < 20; i++) pts.push(new THREE.Vector3());
+    const trajGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    this.trajectoryLine = new THREE.Line(
+      trajGeo,
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.78 })
+    );
+    this.trajectoryLine.visible = false;
+    this.scene.add(this.trajectoryLine);
+    this.opticBlast = new OpticBlastEffect(scene);
+  }
+
+  private computeHeroQuat(up: THREE.Vector3, fwd: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
+    this._fwd.copy(fwd).addScaledVector(up, -fwd.dot(up));
+    if (this._fwd.lengthSq() < 1e-5) {
+      this._fwd.set(Math.abs(up.y) < 0.9 ? 0 : 1, Math.abs(up.y) < 0.9 ? 1 : 0, 0).cross(up);
+    }
+    this._fwd.normalize();
+    this._right.crossVectors(up, this._fwd).normalize();
+    this._fwd.crossVectors(this._right, up).normalize();
+    this._mat4.makeBasis(this._right, up, this._fwd);
+    return out.setFromRotationMatrix(this._mat4);
+  }
+
+  public spawnAt(pos: THREE.Vector3, fwdOrYaw: THREE.Vector3 | number = Math.PI, flying = false, keepHeld = false): void {
+    if (!keepHeld) {
+      this.releaseHeldItem(false);
+    }
+    this.position.copy(pos);
+    this.prevPosition.copy(pos);
+    this.velocity.set(0, 0, 0);
+    getUpAt(pos, this.heroUp);
+
+    if (typeof fwdOrYaw === 'number') {
+      // Legacy local yaw around heroUp (Math.PI -> local north +Y on equatorial Central)
+      const north = new THREE.Vector3(0, 1, 0);
+      parallelTransportForward(new THREE.Vector3(0, 0, 1), this.heroUp, north);
+      north.applyAxisAngle(this.heroUp, fwdOrYaw - Math.PI);
+      this.heroForward.copy(north).normalize();
+    } else {
+      this.heroForward.copy(fwdOrYaw).addScaledVector(this.heroUp, -fwdOrYaw.dot(this.heroUp));
+      if (this.heroForward.lengthSq() < 1e-5) {
+        parallelTransportForward(UP_Y, this.heroUp, this.heroForward.set(0, 0, -1));
+      } else {
+        this.heroForward.normalize();
+      }
+    }
+
+    this.prevForwardSnap.copy(this.heroForward);
+    this.computeHeroQuat(this.heroUp, this.heroForward, this.heroQuat);
+    this.prevHeroQuat.copy(this.heroQuat);
+
+    this.clearInputs();
+    this.lockedTarget = null;
+    this.laserActive = false;
+    this.isFlying = flying;
+    this.isGrounded = !flying;
+    this.groundSupportColliderId = null;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    this.jumpHoldTimer = 0;
+    this.takeoffTimer = 0;
+    this.landingTimer = 0;
+    this.boostRamp = 0;
+    this.breachFragments.clear();
+    this.breachFragmentTimer = 0;
+    this.isImpactDiving = false;
+    this.impactRecoveryTimer = 0;
+    this.hitReactTimer = 0;
+    this.fallPeakR = pos.length();
+    this.combatState = 'none';
+    this.isChargingThrow = false;
+    this.throwCharge = 0;
+    this.isChargingJump = false;
+    this.jumpCharge = 0;
+    this.isShielding = false;
+    this.heroHp = this.heroMaxHp;
+    this.motionState = flying ? 'vuelo_estacionario' : 'reposo';
+
+    this.hero.root.position.copy(this.position);
+    this.hero.root.quaternion.copy(this.heroQuat);
+    this.cameraRig.resetBehind(this.position, this.heroForward);
+  }
+
+  public clearInputs(): void {
+    this.keys.clear();
+    this.bufferedStrike=null;
+    this.laserActive = false;
+    this.gamepadLaserHeld = false;
+    this.gamepadJumpHeld = false;this.gamepadThrowCharging=false;
+    this.opticBlast.hide();
+    this.sound.setOpticBlast(false);
+    this.mouseAimHeld = false;
+    this.isChargingThrow = false;
+    this.throwCharge = 0;
+    this.isChargingJump = false;
+    this.jumpCharge = 0;
+    this.jumpHoldTimer = 0;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    this.isBraking = false;
+    this.isBoosting = false;
+    this.isAiming = false;
+    this.isShielding = false;
+    this.isHoldingLeftMouse = false;
+    this.meleeHoldTimer = 0;
+    this.trajectoryLine.visible = false;
+  }
+
+  public isDodging(): boolean {
+    return this.dodgeIframes > 0;
+  }
+
+  public getFlightZone(): 'flotacion' | 'urbano' | 'viaje' {
+    if (!this.isFlying) return 'urbano';
+    const spd = this.velocity.length();
+    if (this.speedLevel === 1 || (spd < 4.5 && this.boostRamp < 0.15)) return 'flotacion';
+    if (this.speedLevel >= 3 || this.boostRamp > 0.32 || spd > 52) return 'viaje';
+    return 'urbano';
+  }
+
+  public getFlightModeLabel(): 'Flotación' | 'Vuelo urbano' | 'Viaje rápido' {
+    const z = this.getFlightZone();
+    if (z === 'flotacion') return 'Flotación';
+    if (z === 'viaje') return 'Viaje rápido';
+    return 'Vuelo urbano';
+  }
+
+  private triggerHitReaction(worldDir: THREE.Vector3, duration = 0.28): void {
+    this.hitReactTimer = duration;
+    this.hitReactDuration = duration;
+    this.hitReactDir.copy(worldDir).addScaledVector(this.heroUp, -worldDir.dot(this.heroUp));
+    if (this.hitReactDir.lengthSq() > 1e-4) this.hitReactDir.normalize();
+    else this.hitReactDir.copy(this.heroForward).negate();
+  }
+
+  public handleShieldIntercept(boltPos: THREE.Vector3, damage: number): boolean {
+    if (!this.isShielding || !this.heldItem) return false;
+    if ((this.heldItem.kind==='prop'||this.heldItem.kind==='vehicle') && this.heldItem.ref.hp<=0) {
+      this.releaseHeldItem(false);return false;
+    }
+    if (this.heldItem.kind === 'vehicle') {
+      this.vehicles.applyDamage(this.heldItem.ref, damage * 0.4, `shld_${Math.floor(performance.now() / 100)}`);
+    } else if (this.heldItem.kind === 'prop') {
+      this.heldItem.ref.hp = Math.max(0, this.heldItem.ref.hp - damage * 0.4);
+    }
+    if ((this.heldItem?.kind==='prop'||this.heldItem?.kind==='vehicle') && this.heldItem.ref.hp<=0) this.releaseHeldItem(false);
+    this.sound.playHardCollision();
+    this.vfx.emitDustBurst(boltPos, 6, 0x38bdf8);
+    return true;
+  }
+
+  public receiveEnemyDamage(amount: number, knockDir: THREE.Vector3, settings: GameSettings): void {
+    if (this.dodgeIframes > 0 || settings.creativeMode) return;
+    if (this.isShielding && this.heldItem && (!(this.heldItem.kind==='prop'||this.heldItem.kind==='vehicle') || this.heldItem.ref.hp>0)) {
+      this.handleShieldIntercept(this.position.clone().addScaledVector(this.heroUp, 1.2), amount);
+      return;
+    }
+    this.heroHp = Math.max(0, this.heroHp - amount);
+    this.velocity.addScaledVector(knockDir, 7.5);
+    this.triggerHitReaction(knockDir, 0.28);
+    this.lastCombatTime = performance.now() / 1000;
+    this.sound.playHardCollision();
+    this.cameraRig.addShake(0.3, settings);
+    if (this.heroHp <= 0) {
+      this.heroHp = this.heroMaxHp;
+      this.velocity.copy(this.heroUp).multiplyScalar(6);
+      this.vfx.spawnShockwave(this.position, 4.5, 0x34d6b5, true, 0.4);
+    }
+  }
+
+  public onMouseDown(button: number): void {
+    if (button === 2) {
+      if (this.isChargingThrow) {
+        this.isChargingThrow = false;
+        this.throwCharge = 0;
+        this.trajectoryLine.visible = false;
+        return;
+      }
+      if (this.isChargingJump) {
+        this.isChargingJump = false;
+        this.jumpCharge = 0;
+        this.jumpHoldTimer = 0;
+        return;
+      }
+      this.mouseAimHeld = true;
+      this.isAiming = true;
+      return;
+    }
+    if (button === 0) {
+      if (this.keybinds.isActionDown('sprintBoost', this.keys)) {
+        this.triggerRush();
+        return;
+      }
+      this.triggerLightStrike();
+      this.isHoldingLeftMouse = false;
+      this.meleeHoldTimer = 0;
+    }
+  }
+
+  public onMouseUp(button: number): void {
+    if (button === 2) {
+      this.mouseAimHeld = false;
+      this.isAiming = false;
+      return;
+    }
+    if (button === 0 && this.isHoldingLeftMouse) {
+      this.isHoldingLeftMouse = false;
+      if (this.meleeHoldTimer >= 0.34) {
+        this.triggerChargedStrike();
+      } else {
+        this.triggerLightStrike();
+      }
+      this.meleeHoldTimer = 0;
+    }
+  }
+
+  private canCancelImpactRecovery(): boolean {
+    if (this.impactRecoveryTimer <= 0) return true;
+    return this.impactRecoveryTimer <= this.impactRecoveryTotal * (1 - GAMEPLAY_CONFIG.transitions.impactCancelFrac);
+  }
+
+  public onKeyDown(code: string, settings: GameSettings): void {
+    const wasDown = this.keys.has(code);
+    this.keys.add(code);
+    if (wasDown) return;
+
+    if (this.keybinds.isActionCode('lockTarget', code)) { this.selectTarget(false); return; }
+    if (this.keybinds.isActionCode('cycleTarget', code)) { this.selectTarget(true); return; }
+    if (this.keybinds.isActionCode('toggleFlight', code)) {
+      if (this.isImpactDiving) return;
+      if (this.impactRecoveryTimer > 0) {
+        if (!this.canCancelImpactRecovery()) return;
+        this.impactRecoveryTimer = 0;
+      }
+      if (!this.isFlying) {
+        this.startTakeoff();
+      } else {
+        this.isFlying = false;
+        this.takeoffTimer = 0;
+        this.isBraking = false;
+        this.boostRamp = 0;
+        this.fallPeakR = this.position.length();
+      }
+      return;
+    }
+
+    if (this.keybinds.isActionCode('speedUp', code)) {
+      if (this.speedLevel < 5) {
+        this.speedLevel = (this.speedLevel + 1) as 1 | 2 | 3 | 4 | 5;
+        this.sound.playSpeedShift(this.speedLevel);
+      }
+      return;
+    }
+    if (this.keybinds.isActionCode('speedDown', code)) {
+      if (this.speedLevel > 1) {
+        this.speedLevel = (this.speedLevel - 1) as 1 | 2 | 3 | 4 | 5;
+        this.sound.playSpeedShift(this.speedLevel);
+      }
+      return;
+    }
+
+    if (
+      this.isChargingJump &&
+      (this.keybinds.isActionCode('airBrake', code) || this.keybinds.isActionCode('descend', code))
+    ) {
+      this.isChargingJump = false;
+      this.jumpCharge = 0;
+      this.jumpHoldTimer = 0;
+      return;
+    }
+
+    if (this.keybinds.isActionCode('jumpAscend', code) && !this.isFlying) {
+      if (!this.canCancelImpactRecovery() || this.combatState !== 'none' || this.isChargingThrow) return;
+      this.impactRecoveryTimer = 0;
+      if (this.isGrounded) {
+        this.isChargingJump = true;
+        this.jumpHoldTimer = 0;
+        this.jumpCharge = 0;
+      } else if (this.coyoteTimer > 0) {
+        this.executeJump(0);
+      } else {
+        this.jumpBufferTimer = GAMEPLAY_CONFIG.ground.jumpBufferSec;
+      }
+      return;
+    }
+
+    if (this.isChargingJump) return;
+    if (this.keybinds.isActionCode('grabCatch', code)) {
+      if (this.heldItem) {
+        this.releaseHeldItem(false);
+      } else if (!this.tryCatchIncomingBolt()) {
+        this.tryGrabNearest();
+      }
+      return;
+    }
+
+    if (this.keybinds.isActionCode('pushProp', code) && !this.heldItem) {
+      this.tryPushNearest();
+      return;
+    }
+
+    if (this.keybinds.isActionCode('throwCharge', code) && this.heldItem) {
+      if (this.heldItem.kind === 'civilian') return;
+      this.isChargingThrow = true;
+      this.throwCharge = 0.08;
+      return;
+    }
+
+    if (this.keybinds.isActionCode('lightAttack', code)) {
+      this.triggerLightStrike();
+      return;
+    }
+    if (this.keybinds.isActionCode('chargedAttack', code)) {
+      this.triggerChargedStrike();
+      return;
+    }
+    if (this.keybinds.isActionCode('rush', code)) {
+      this.triggerRush();
+      return;
+    }
+    if (this.keybinds.isActionCode('dodge', code)) {
+      this.triggerDodge();
+      return;
+    }
+
+    if (this.keybinds.isActionCode('impactSlam', code) && !this.isGrounded && !this.isImpactDiving) {
+      if (!this.canCancelImpactRecovery()) return;
+      const sup = this.collision.getSupportBelow(this.position, this.heroUp, GAMEPLAY_CONFIG.physics.heroRadius, 0.2);
+      if (this.position.length() - sup.radius >= GAMEPLAY_CONFIG.impactSlam.minHeightToTrigger) {
+        this.isFlying = false;
+        this.takeoffTimer = 0;
+        this.boostRamp = 0;
+        this.impactRecoveryTimer = 0;
+        this.isImpactDiving = true;
+        this.fallPeakR = Math.max(this.fallPeakR, this.position.length());
+        const vRad = this.velocity.dot(this.heroUp);
+        this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -vRad).multiplyScalar(0.35);
+        this.velocity.copy(this._velTan).addScaledVector(this.heroUp, -GAMEPLAY_CONFIG.impactSlam.diveSpeed);
+        this.motionState = 'aterrizaje_impacto';
+        this.sound.playTakeoff(0.95);
+        this.cameraRig.addShake(0.2, settings);
+      }
+    }
+  }
+
+  public onKeyUp(code: string): void {
+    this.keys.delete(code);
+
+    if (this.keybinds.isActionCode('jumpAscend', code) && this.isChargingJump) {
+      this.isChargingJump = false;
+      if (!this.isFlying && (this.isGrounded || this.coyoteTimer > 0)) {
+        this.executeJump(this.jumpCharge);
+      }
+      this.jumpCharge = 0;
+      this.jumpHoldTimer = 0;
+    }
+
+    if (this.keybinds.isActionCode('throwCharge', code) && this.isChargingThrow) {
+      this.isChargingThrow = false;
+      this.trajectoryLine.visible = false;
+      if (this.heldItem) {
+        this.releaseHeldItem(true, this.throwCharge < 0.25 ? 0.12 : this.throwCharge);
+      }
+      this.throwCharge = 0;
+    }
+  }
+
+  private executeJump(chargeRatio: number): void {
+    const g = GAMEPLAY_CONFIG.ground;
+    const jumpVel = THREE.MathUtils.lerp(g.baseJumpVel, g.superJumpMaxVel, Math.pow(chargeRatio, 0.9));
+    const vRad = this.velocity.dot(this.heroUp);
+    this.velocity.addScaledVector(this.heroUp, jumpVel - vRad);
+    this.isGrounded = false;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    this.groundSupportColliderId = null;
+    this.fallPeakR = this.position.length();
+    this.motionState = 'salto';
+    this.sound.playTakeoff(0.55 + chargeRatio * 0.45);
+    this.vfx.spawnShockwave(
+      this.position,
+      1.8 + chargeRatio * 2.4,
+      this.hero.heroId === 'H02' ? 0x20e39b : 0xdfe5ec,
+      true,
+      0.32
+    );
+  }
+
+  private startTakeoff(): void {
+    const wasGrounded = this.isGrounded;
+    this.isFlying = true;
+    this.isGrounded = false;
+    this.groundSupportColliderId = null;
+    this.coyoteTimer = 0;
+    this.jumpBufferTimer = 0;
+    this.isChargingJump = false;
+    this.jumpCharge = 0;
+    this.jumpHoldTimer = 0;
+    this.impactRecoveryTimer = 0;
+    this.boostRamp = 0;
+
+    const vRad = this.velocity.dot(this.heroUp);
+    if (wasGrounded) {
+      this.takeoffTimer = GAMEPLAY_CONFIG.flight.takeoffDuration;
+      if (vRad < GAMEPLAY_CONFIG.flight.takeoffUpVel) {
+        this.velocity.addScaledVector(this.heroUp, GAMEPLAY_CONFIG.flight.takeoffUpVel - vRad);
+      }
+      this.motionState = 'despegue';
+      this.vfx.emitTakeoff(this.position, this.hero.heroId);
+      this.sound.playTakeoff(1.0);
+    } else {
+      this.takeoffTimer = 0;
+      const desiredRad = Math.max(vRad * 0.25, GAMEPLAY_CONFIG.flight.airCatchMinUpVel);
+      this.velocity.addScaledVector(this.heroUp, desiredRad - vRad);
+      const tanSpeed = this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -this.velocity.dot(this.heroUp)).length();
+      this.motionState = tanSpeed > 3.5 ? 'vuelo_desplazamiento' : 'vuelo_estacionario';
+      this.sound.playTakeoff(0.7);
+    }
+  }
+
+  private getAttackDirectionAndLunge(lungeSpeed: number): THREE.Vector3 {
+    const nearEnemy = this.lockedTarget ?? this.enemies.findNearestTarget(this.position, 8.5);
+    if (nearEnemy && !this.isAiming) {
+      const targetPos = nearEnemy.position.clone().addScaledVector(nearEnemy.up, nearEnemy.kind === 'robot_heavy' ? 0.5 : 0);
+      const toE = targetPos.sub(this.position);
+      const dist = toE.length();
+      if (dist > 0.1) {
+        toE.normalize();
+        const tan = toE.clone().addScaledVector(this.heroUp, -toE.dot(this.heroUp));
+        if (tan.lengthSq() > 1e-4) this.heroForward.copy(tan).normalize();
+        if (dist > 1.8) {
+          this.velocity.addScaledVector(toE, Math.min(lungeSpeed, dist * 3.4));
+        }
+        this.attackDirection.copy(toE);
+        return toE;
+      }
+    }
+    const fwd = this.isFlying ? this.cameraRig.getLookDirection(new THREE.Vector3()) : this.cameraRig.getFlatForward(new THREE.Vector3());
+    const tan = fwd.clone().addScaledVector(this.heroUp, -fwd.dot(this.heroUp));
+    if (tan.lengthSq() > 1e-4) this.heroForward.copy(tan).normalize();
+    this.velocity.addScaledVector(fwd, lungeSpeed * 0.55);
+    this.attackDirection.copy(fwd);
+    return fwd;
+  }
+
+  private targetCenter(e: EnemyUnit): THREE.Vector3 {
+    return e.position.clone().addScaledVector(e.up, e.kind === 'robot_heavy' ? 1.25 : 0.65);
+  }
+
+  public selectTarget(cycle = false): void {
+    if (this.lockedTarget && !cycle) { this.lockedTarget = null; return; }
+    const origin = this.position.clone().addScaledVector(this.heroUp, 1.5);
+    const view = this.cameraRig.getLookDirection();
+    const candidates = this.enemies.enemies.filter(e => {
+      if (!e.alive || e.isHeld) return false;
+      const end = this.targetCenter(e), to = end.clone().sub(origin), d = to.length();
+      return d < 110 && d > 0.1 && (cycle || to.normalize().dot(view) > 0.15) &&
+        this.collision.raycastSolid(origin, end, ['npc']).distance >= d - 0.4;
+    }).sort((a,b) => {
+      const score = (e: EnemyUnit) => {
+        const v = this.targetCenter(e).sub(origin); return (1-v.clone().normalize().dot(view))*40 + v.length()*0.15;
+      };
+      return score(a)-score(b);
+    });
+    const index = candidates.indexOf(this.lockedTarget!);
+    this.lockedTarget = candidates.length ? candidates[cycle ? (index + 1) % candidates.length : 0] : null;
+    this.lockOccludedTime = 0;
+  }
+
+  private updateTarget(dt: number): void {
+    const e = this.lockedTarget;
+    if (!e) return;
+    if (!e.alive || e.isHeld || e.position.distanceTo(this.position) > 145) { this.lockedTarget = null; return; }
+    const origin = this.position.clone().addScaledVector(this.heroUp, 1.5), end = this.targetCenter(e);
+    const blocked = this.collision.raycastSolid(origin, end, ['npc']).distance < origin.distanceTo(end) - 0.5;
+    this.lockOccludedTime = blocked ? this.lockOccludedTime + dt : 0;
+    if (this.lockOccludedTime > 1.1) this.lockedTarget = null;
+  }
+
+  private updateLaser(dt: number): void {
+    if (this.laserOverheated && this.laserHeat < 0.25) this.laserOverheated = false;
+    this.laserActive = (this.keybinds.isActionDown('laser', this.keys) || this.gamepadLaserHeld) && !this.laserOverheated && !this.heldItem &&
+      !this.isChargingJump && !this.isImpactDiving && this.impactRecoveryTimer <= 0 && this.combatState === 'none';
+    this.laserHeat = THREE.MathUtils.clamp(this.laserHeat + dt * (this.laserActive ? 0.22 : -0.3), 0, 1);
+    if (this.laserHeat >= 1) { this.laserOverheated = true; this.laserActive = false; }
+    this.sound.setOpticBlast(this.laserActive, Math.min(1,this.laserElapsed / 0.3));
+    if (!this.laserActive) { this.laserTick = 0; this.laserElapsed = 0; this.opticBlast.hide(); return; }
+    this.laserElapsed += dt;
+    // Pose-local eye socket, transformed by authoritative fixed-step root.
+    // Render interpolation must never move the physics emitter.
+    this.hero.root.updateMatrixWorld(true);
+    const socket = this.hero.root.worldToLocal(this.hero.getEyeWorldPosition(0));
+    const start = this.laserOrigin.copy(socket).applyQuaternion(this.heroQuat).add(this.position);
+    const camera = this.cameraRig.camera;
+    const cameraDir = camera.getWorldDirection(new THREE.Vector3());
+    const cameraEnd = camera.position.clone().addScaledVector(cameraDir, 100);
+    const cameraHit = this.collision.raycastSolid(camera.position, cameraEnd, ['npc']);
+    const aimPoint = this.lockedTarget ? this.targetCenter(this.lockedTarget) : cameraHit.point.clone();
+    const dir = this.laserDirection.subVectors(aimPoint, start).normalize();
+    // Turn before emitting; firing backward through the head is never valid.
+    const tangent = dir.clone().addScaledVector(this.heroUp,-dir.dot(this.heroUp));
+    if (tangent.lengthSq() > 0.01 && tangent.normalize().dot(this.heroForward) < 0.25) {
+      this.laserActive = false; this.laserTick = 0; this.opticBlast.hide(); this.sound.setOpticBlast(false); return;
+    }
+    const hit = this.collision.raycastSolid(start, start.clone().addScaledVector(dir, 100), []);
+    let nearest: EnemyUnit | null = null, distance = hit.distance;
+    for (const e of this.enemies.enemies) {
+      if (!e.alive || e.isHeld) continue;
+      const to = this.targetCenter(e).sub(start), along = to.dot(dir);
+      const radius = e.radius + 0.2;
+      const missSq = to.lengthSq() - along * along;
+      if (along <= 0 || missSq > radius * radius) continue;
+      const entry = Math.max(0, along - Math.sqrt(radius * radius - missSq));
+      if (entry < distance) { nearest = e; distance = entry; }
+    }
+    this.laserEnd.copy(start).addScaledVector(dir, distance);
+    this.laserContact = nearest !== null || hit.colliderId !== null || hit.distance < 99.9;
+    this.laserTick -= dt;
+    if (this.laserTick > 0) return;
+    this.laserTick += 0.1;
+    const attackId = `optic_${++this.attackCounter}`;
+    if (nearest) this.enemies.applyDamage(nearest, 7, dir.clone().multiplyScalar(4.5), attackId, { isHeavy: true, hitFromDir: dir });
+    else if (hit.colliderId) {
+      this.destructibles.applyImpactDamage({source:'player',pos:hit.point,dir,radius:0.85,force:30,speed:35,attackId});
+      this.destructibles.applyPushToProp(hit.colliderId, dir, 2.5);
+      for (const v of this.vehicles.vehicles) if (v.colliderId === hit.colliderId) this.vehicles.applyDamage(v, 7, attackId, dir.clone().multiplyScalar(2.5));
+      this.npcs.applyImpulseAt(hit.point, dir.clone().multiplyScalar(3), 1.1);
+    }
+    if (this.laserContact) this.vfx.emitDustBurst(this.laserEnd, 3, 0xffa0a0);
+  }
+
+  private updateLaserPresentation(): void {
+    if (!this.laserActive) { this.opticBlast.hide(); return; }
+    this.hero.root.updateMatrixWorld(true);
+    const start = this.hero.getEyeWorldPosition(0);
+    // Same endpoint as damage; only the root interpolation shifts the emitter.
+    this.opticBlast.update(start, this.laserEnd, this.laserContact, Math.min(1, this.laserElapsed / 0.3), this.laserElapsed);
+  }
+
+  public getOpticStateForQa() {
+    return { origin: this.laserOrigin.toArray(), end: this.laserEnd.toArray(), contact: this.laserContact,
+      visualOrigin: this.opticBlast.muzzlePosition.toArray(), visualEnd: this.opticBlast.endPosition.toArray() };
+  }
+
+  private triggerLightStrike(): void {
+    if((this.combatState==='light'||this.combatState==='charged') && this.combatDuration-this.combatTimer<=GAMEPLAY_CONFIG.combat.strikeBufferSec && !this.heldItem) {
+      this.bufferedStrike='light';return;
+    }
+    if (this.heldItem || this.combatState !== 'none' || this.isImpactDiving || this.isChargingJump || this.isChargingThrow || this.impactRecoveryTimer > 0 || this.laserActive) return;
+    this.combatState = 'light';
+    this.combatTimer = 0;
+    this.combatDuration = 0.24;
+    this.combatHitApplied = false;
+    this.comboStep = (this.comboStep % 3) + 1;
+    this.comboResetTimer = 1.25;
+    this.sound.playPunch(false);
+    this.getAttackDirectionAndLunge(10.5);
+  }
+
+  private triggerChargedStrike(): void {
+    if((this.combatState==='light'||this.combatState==='charged') && this.combatDuration-this.combatTimer<=GAMEPLAY_CONFIG.combat.strikeBufferSec && !this.heldItem) {
+      this.bufferedStrike='charged';return;
+    }
+    if (this.heldItem || this.combatState !== 'none' || this.isImpactDiving || this.isChargingJump || this.isChargingThrow || this.impactRecoveryTimer > 0 || this.laserActive) return;
+    this.combatState = 'charged';
+    this.combatTimer = 0;
+    this.combatDuration = 0.42;
+    this.combatHitApplied = false;
+    this.getAttackDirectionAndLunge(13.0);
+  }
+
+  private triggerDodge(gp?: GamepadSnapshot): void {
+    if (this.combatState === 'dodge' || this.isImpactDiving || this.impactRecoveryTimer > 0) return;
+    this.bufferedStrike=null;
+    this.isChargingJump = false; this.jumpCharge = 0; this.jumpHoldTimer = 0;
+    this.isChargingThrow = false; this.throwCharge = 0; this.isHoldingLeftMouse = false;
+    this.combatState = 'dodge';
+    this.combatTimer = 0;
+    this.combatDuration = 0.28;
+    this.dodgeIframes = GAMEPLAY_CONFIG.combat.dodgeIframesSec;
+    const { moveF, moveR } = this.getMoveAxes(gp);
+    const dir = new THREE.Vector3();
+    dir.addScaledVector(this.cameraRig.getFlatForward(this._camFwdFlat), moveF);
+    dir.addScaledVector(this.cameraRig.getFlatRight(this._camRightFlat), moveR);
+    if (dir.lengthSq() < 0.05) dir.copy(this.cameraRig.getFlatRight(this._camRightFlat));
+    dir.normalize();
+    const vRad = this.velocity.dot(this.heroUp);
+    this.velocity.copy(dir).multiplyScalar(GAMEPLAY_CONFIG.combat.dodgeSpeed).addScaledVector(this.heroUp, vRad);
+    this.sound.playDodge();
+  }
+
+  private triggerRush(): void {
+    if (this.heldItem || this.combatState !== 'none' || this.isImpactDiving || this.isChargingJump || this.isChargingThrow || this.impactRecoveryTimer > 0 || this.laserActive) return;
+    this.combatState = 'rush';
+    this.combatTimer = 0;
+    this.combatDuration = 0.38;
+    this.combatHitApplied = false;
+    const fwd = this.isFlying ? this.cameraRig.getLookDirection(new THREE.Vector3()) : this.cameraRig.getFlatForward(new THREE.Vector3());
+    const tan = fwd.clone().addScaledVector(this.heroUp, -fwd.dot(this.heroUp));
+    if (tan.lengthSq() > 1e-4) this.heroForward.copy(tan).normalize();
+    this.attackDirection.copy(fwd);
+    this.velocity.copy(fwd).multiplyScalar(this.isFlying ? 48 : 34);
+    this.sound.playTakeoff(0.8);
+    this.vfx.spawnShockwave(this.position.clone().addScaledVector(this.heroUp, 1), 2.8, this.hero.heroId === 'H02' ? 0x20e39b : 0xe4edf5, false, 0.28);
+  }
+
+  private resolveCombatHit(kind: 'light' | 'charged' | 'rush'): void {
+    const atkId = `hero_atk_${++this.attackCounter}`;
+    const fwd = this.attackDirection.clone().normalize();
+    const strikeCenter = this.position.clone().addScaledVector(this.heroUp, 1.15).addScaledVector(fwd, 1.9);
+
+    const cfg = GAMEPLAY_CONFIG.combat;
+    const finisher=kind==='light'&&this.comboStep===3;
+    const damageScale=finisher?GAMEPLAY_CONFIG.combat.comboFinisherDamageScale:1;
+    const knockScale=finisher?GAMEPLAY_CONFIG.combat.comboFinisherKnockScale:1;
+    const damage = kind === 'light' ? cfg.lightDamage : kind === 'rush' ? cfg.rushDamage : cfg.chargedDamage;
+    const knock = kind === 'light' ? cfg.lightKnock : kind === 'rush' ? cfg.rushKnock : cfg.chargedKnock;
+    const force = kind === 'light' ? 8 : kind === 'rush' ? 28 : 40;
+    const radius = kind === 'light' ? 2.4 : 3.2;
+
+    this.npcs.applyImpulseAt(strikeCenter, fwd.clone().multiplyScalar(kind === 'light' ? 6 : 15).addScaledVector(this.heroUp, 3), radius);
+    const eHits = this.enemies.applyAreaStrike(strikeCenter, fwd, radius, damage*damageScale, knock*knockScale, atkId, kind !== 'light'||finisher);
+    const dHits = this.destructibles.applyImpactDamage({
+      source: 'player',
+      pos: strikeCenter,
+      dir: fwd,
+      radius: radius * 0.95,
+      force,
+      speed: knock,
+      attackId: atkId,
+    });
+
+    for (const v of this.vehicles.vehicles) {
+      if (v.mode === 'held') continue;
+      if (v.position.distanceTo(strikeCenter) < radius + v.radius) {
+        const push = fwd.clone().multiplyScalar(kind === 'light' ? 7 : 22).addScaledVector(this.heroUp, kind === 'light' ? 1 : 5.5);
+        this.vehicles.applyDamage(v, kind === 'light' ? 8 : 26, atkId, push);
+      }
+    }
+
+    if (eHits > 0 || dHits > 0) {
+      this.comboCount += eHits;
+      this.lastCombatTime = performance.now() / 1000;
+      this.npcs.notifyThreat(strikeCenter, 26);
+      this.vfx.spawnShockwave(strikeCenter, kind === 'light' ? (finisher?2.9:2.0) : 3.6, this.hero.heroId === 'H02' ? 0x20e39b : 0xf4f0e8, false, 0.25);
+      if (kind !== 'light'||finisher) {
+        this.sound.playPunch(true);
+        this.vfx.emitDustBurst(strikeCenter, 10);
+      }
+    } else if (kind === 'charged') {
+      this.sound.playPunch(true);
+    }
+  }
+
+  private tryCatchIncomingBolt(): boolean {
+    const heroCenter = this._centerScratch.copy(this.position).addScaledVector(this.heroUp, 1.1);
+    const bolt = this.enemies.findNearestCatchableBolt(heroCenter, GAMEPLAY_CONFIG.superStrength.catchReach);
+    if (!bolt) return false;
+    this.enemies.catchBolt(bolt);
+    const orbMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.36, 12, 12),
+      new THREE.MeshBasicMaterial({ color: this.hero.heroId === 'H02' ? 0x20e39b : 0xfbbf24 })
+    );
+    this.scene.add(orbMesh);
+    this.heldItem = { kind: 'caught_bolt', mesh: orbMesh, pos: bolt.pos.clone() };
+    this.initializeCarryPose();
+    this.sound.playGrab();
+    this.vfx.spawnShockwave(heroCenter, 2.2, 0x38bdf8, false, 0.25);
+    return true;
+  }
+
+  private tryPushNearest(): void {
+    const fwd = this.cameraRig.getFlatForward(this._camFwdFlat);
+    const pushPos = this._centerScratch.copy(this.position).addScaledVector(this.heroUp, 1.0).addScaledVector(fwd, 1.8);
+    const maxR = GAMEPLAY_CONFIG.superStrength.pushReach;
+    const cols = this.collision.queryNear(pushPos.x, pushPos.y, pushPos.z, maxR + 4);
+
+    let bestCol: (typeof cols)[number] | null = null;
+    let bestDist = maxR;
+    const localP = new THREE.Vector3();
+    for (const c of cols) {
+      if (!c.isSolid) continue;
+      if (c.tag !== 'vehicle' && c.tag !== 'crate' && c.tag !== 'debris') continue;
+      localP.subVectors(pushPos, c.origin).applyQuaternion(c.invQuat);
+      const cx = THREE.MathUtils.clamp(localP.x, c.minX, c.maxX);
+      const cy = THREE.MathUtils.clamp(localP.y, c.minY, c.maxY);
+      const cz = THREE.MathUtils.clamp(localP.z, c.minZ, c.maxZ);
+      const d = Math.hypot(localP.x - cx, localP.y - cy, localP.z - cz);
+      if (d < bestDist) {
+        bestDist = d;
+        bestCol = c;
+      }
+    }
+
+    if (!bestCol) return;
+    if (bestCol.tag === 'vehicle') {
+      if (this.vehicles.applyPushFromHero(bestCol.id, fwd, GAMEPLAY_CONFIG.superStrength.pushImpulse)) {
+        this.sound.playPunch(false);
+        this.vfx.spawnShockwave(pushPos, 2.0, 0xe2e8f0, false, 0.25);
+      }
+    } else if (this.destructibles.applyPushToProp(bestCol.id, fwd, GAMEPLAY_CONFIG.superStrength.pushImpulse)) {
+      this.sound.playPunch(false);
+      this.vfx.spawnShockwave(pushPos, 2.0, 0xe2e8f0, false, 0.25);
+    }
+  }
+
+  private findNearestGrabbable(): { label: string; kind: string; ref: unknown; dist: number } | null {
+    const heroCenter = this._centerScratch.copy(this.position).addScaledVector(this.heroUp, 1.0);
+    let best: { label: string; kind: string; ref: unknown; dist: number } | null = null;
+    let bestD = GAMEPLAY_CONFIG.superStrength.grabReach;
+
+    for (const c of this.npcs.agents) {
+      if (c.state !== 'need_help') continue;
+      const d = c.position.distanceTo(this.position);
+      if (d < bestD) {
+        bestD = d;
+        best = { label: c.name, kind: 'civilian', ref: c, dist: d };
+      }
+    }
+    if (best) return best;
+
+    const grabEnemy = this.enemies.findNearestGrabbableEnemy(this.position, bestD);
+    if (grabEnemy) {
+      const d = grabEnemy.position.distanceTo(this.position);
+      bestD = d;
+      best = { label: `${grabEnemy.name} (vulnerable)`, kind: 'enemy', ref: grabEnemy, dist: d };
+    }
+
+    for (const v of this.vehicles.vehicles) {
+      if (v.mode === 'held') continue;
+      const d = v.position.distanceTo(heroCenter);
+      if (d < bestD) {
+        bestD = d;
+        best = { label: `${v.label} (${v.mass.toFixed(1)}t)`, kind: 'vehicle', ref: v, dist: d };
+      }
+    }
+
+    for (const sp of this.destructibles.sharedProps) {
+      if (sp.isHeld) continue;
+      const d = sp.position.distanceTo(heroCenter);
+      if (d < bestD) {
+        bestD = d;
+        best = { label: `${sp.label} (${sp.mass.toFixed(1)}t)`, kind: 'prop', ref: sp, dist: d };
+      }
+    }
+
+    for (const it of this.destructibles.items.values()) {
+      if (it.broken || it.kind !== 'tree') continue;
+      const d = it.position.distanceTo(this.position);
+      if (d < Math.min(bestD, 4.8)) {
+        bestD = d;
+        best = { label: 'Arrancar árbol', kind: 'tree', ref: it, dist: d };
+      }
+    }
+
+    return best;
+  }
+
+  private tryGrabNearest(): void {
+    const found = this.findNearestGrabbable();
+    if (!found) return;
+
+    if (found.kind === 'vehicle') {
+      const v = found.ref as UnifiedVehicle;
+      this.heldItem = { kind: 'vehicle', ref: v };
+      this.vehicles.onGrabbed(v);
+    } else if (found.kind === 'prop') {
+      const p = found.ref as SharedPhysicsProp;
+      this.heldItem = { kind: 'prop', ref: p };
+      p.isHeld = true;
+      p.asleep = false;
+      p.wasThrown = false;
+      p.throwAttackId = undefined;
+      this.destructibles.updatePropCollider(p);
+    } else if (found.kind === 'tree') {
+      const item = found.ref as DestructibleItem;
+      const fwd = this.cameraRig.getFlatForward(this._camFwdFlat);
+      const log = this.destructibles.uprootTree(item, fwd);
+      if (log) {
+        log.isHeld = true;
+        this.destructibles.updatePropCollider(log);
+        this.heldItem = { kind: 'prop', ref: log };
+        this.sound.playTreeFall();
+      }
+    } else if (found.kind === 'enemy') {
+      const e = found.ref as EnemyUnit;
+      this.enemies.onGrabbedEnemy(e);
+      this.heldItem = { kind: 'enemy', ref: e };
+    } else if (found.kind === 'civilian') {
+      const civ = found.ref as NpcAgent;
+      civ.state = 'carried';
+      this.heldItem = { kind: 'civilian', ref: civ };
+      this.collision.removeBoxById(`npc_${civ.id}`);
+    }
+    this.initializeCarryPose();
+    this.sound.playGrab();
+  }
+
+  private initializeCarryPose(): void {
+    const item = this.heldItem;
+    if (!item) return;
+    const mesh = item.kind === 'caught_bolt' ? item.mesh : item.ref.mesh;
+    this._carryPreviousPosition.copy(item.kind === 'caught_bolt' ? item.pos : item.ref.position);
+    this._carryRotation.copy(mesh.quaternion);
+    this._carryPreviousRotation.copy(this._carryRotation);
+  }
+
+  /** The reference origin is at the feet of people and grounded robots. */
+  private getCarryBody(item: HeldItem): { origin: THREE.Vector3; originOffsetY: number; colliderId?: string } {
+    if (item.kind === 'caught_bolt') {
+      this._carryHalf.setScalar(0.36);
+      return { origin: item.pos, originOffsetY: 0 };
+    }
+    if (item.kind === 'civilian') {
+      this._carryHalf.set(0.29, 0.83, 0.29);
+      return { origin: item.ref.position, originOffsetY: 0.83, colliderId: `npc_${item.ref.id}` };
+    }
+    if (item.kind === 'enemy') {
+      const half = item.ref.height / 2;
+      this._carryHalf.set(item.ref.radius, half, item.ref.radius);
+      return { origin: item.ref.position, originOffsetY: item.ref.kind === 'robot_heavy' ? half : half - 0.5 };
+    }
+    if (item.kind === 'vehicle') {
+      const v = item.ref;
+      this._carryHalf.set(v.halfWidth, v.halfHeight, v.halfLength);
+    } else {
+      const p = item.ref;
+      const horizontal = p.kind === 'tree_log' ? 0.65 : p.radius;
+      this._carryHalf.set(p.radius, p.halfHeight, horizontal);
+    }
+    return { origin: item.ref.position, originOffsetY: 0, colliderId: item.ref.colliderId };
+  }
+
+  private sweepCarryPose(item: HeldItem, destination: THREE.Vector3, targetRotation: THREE.Quaternion) {
+    const { origin, originOffsetY, colliderId } = this.getCarryBody(item);
+    const currentUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this._carryRotation);
+    const targetUp = this._carryUp.set(0, 1, 0).applyQuaternion(targetRotation);
+    const center = origin.clone().addScaledVector(currentUp, originOffsetY);
+    const delta = destination.clone().addScaledVector(targetUp, originOffsetY).sub(center);
+    this._carryIgnore.clear();
+    if (colliderId) this._carryIgnore.add(colliderId);
+    const result = this.collision.sweepOrientedBody(center, delta, this._carryHalf,
+      this._carryRotation, targetRotation, this._carryIgnore);
+    if (result.rotated) this._carryRotation.copy(targetRotation);
+    origin.copy(result.position).addScaledVector(result.rotated ? targetUp : currentUp, -originOffsetY);
+    return { origin, hitSolid: result.hitSolid };
+  }
+
+  private getCarryContacts(item: HeldItem): CarryContacts | undefined {
+    if (this.isShielding || this.hero.heroId === 'H02') return undefined;
+    return item.kind === 'vehicle' || item.kind === 'prop' ? item.ref.carryContacts : undefined;
+  }
+
+  public getHeldGripForQa() {
+    if (!this.heldItem || !this.hasPresentedGrip) return null;
+    return {
+      wrists: this.hero.getGrippingPalms().map(point => point.toArray()),
+      contacts: this.presentedGrip.map(point => point.toArray()),
+    };
+  }
+
+  private updateCarriedBody(): void {
+    const item = this.heldItem;
+    if (!item) return;
+    const origin = item.kind === 'caught_bolt' ? item.pos : item.ref.position;
+    this._carryPreviousPosition.copy(origin);
+    this._carryPreviousRotation.copy(this._carryRotation);
+    this._carryTargetRotation.copy(this.heroQuat);
+    let forward: number;
+    let height: number;
+    if (item.kind === 'civilian') {
+      forward = 0.58;
+      height = 1.05;
+    } else if (item.kind === 'enemy') {
+      forward = 0.9;
+      height = 2.2;
+    } else if (item.kind === 'caught_bolt') {
+      forward = 0.8;
+      height = 1.5;
+    } else {
+      forward = this.isShielding ? 1.45 : this.isFlying ? 1.12 : 0.92;
+      height = this.isShielding ? 1.15 : (this.isFlying ? 2.3 : 2.22) + item.ref.halfHeight * 0.55;
+      if (!this.isShielding && item.kind === 'vehicle') {
+        this._carryTargetRotation.multiply(new THREE.Quaternion().setFromAxisAngle(UP_Y, Math.PI / 2));
+      }
+    }
+    this._desiredCarry.copy(this.position).addScaledVector(this.heroForward, forward).addScaledVector(this.heroUp, height);
+    const contacts = this.getCarryContacts(item);
+    if (contacts) {
+      // Place the actual grip surface over the hero before sweeping the rigid body.
+      this.carryContactOffset.copy(contacts[0]).lerp(contacts[1], 0.5).applyQuaternion(this._carryTargetRotation);
+      this._desiredCarry.copy(this.position).addScaledVector(this.heroUp, 2.10)
+        .addScaledVector(this.heroForward, this.isFlying ? 0.27 : 0.23).sub(this.carryContactOffset);
+    }
+    const result = this.sweepCarryPose(item, this._desiredCarry, this._carryTargetRotation);
+    if (result.hitSolid && item.kind !== 'caught_bolt' && result.origin.distanceToSquared(this._desiredCarry) > 0.18 ** 2) {
+      const bodyDisplacement = result.origin.clone().sub(this._desiredCarry);
+      // A ceiling or corner should stop the pair. Avoid teleporting the hero
+      // if the object starts far away just after the grab.
+      if (this._carryPreviousPosition.distanceToSquared(this.position) < 4.5 ** 2) {
+        const phys = GAMEPLAY_CONFIG.physics;
+        const correction = this.collision.sweepMove(this.position, bodyDisplacement.clampLength(0, 0.55),
+          phys.heroRadius, phys.heroHeight, undefined, false);
+        this.position.copy(correction.position);
+        getUpAt(this.position, this.heroUp);
+        this.velocity.multiplyScalar(0.35);
+      }
+    }
+    if (item.kind !== 'caught_bolt' && item.kind !== 'civilian') item.ref.velocity.copy(this.velocity);
+    if (item.kind === 'vehicle' || item.kind === 'civilian' || item.kind === 'enemy') {
+      item.ref.up.set(0, 1, 0).applyQuaternion(this._carryRotation);
+      item.ref.forward.set(0, 0, 1).applyQuaternion(this._carryRotation);
+    }
+  }
+
+  private getThrowMass(): number {
+    if (!this.heldItem) return 1;
+    if (this.heldItem.kind === 'vehicle') return this.heldItem.ref.mass;
+    if (this.heldItem.kind === 'prop') return this.heldItem.ref.mass;
+    if (this.heldItem.kind === 'enemy') return 1.3;
+    return 0.6;
+  }
+
+  private computeThrowVelocity(charge: number): THREE.Vector3 {
+    const aimDir = this.cameraRig.getLookDirection(new THREE.Vector3());
+    aimDir.addScaledVector(this.heroUp, 0.14).normalize();
+    const cfg = GAMEPLAY_CONFIG.superStrength;
+    const mass = this.getThrowMass();
+    const massScale = 1 / (0.65 + mass * 0.25);
+    const speed = Math.min(
+      GAMEPLAY_CONFIG.physics.maxPropSpeed,
+      THREE.MathUtils.lerp(cfg.quickThrowSpeed, cfg.chargedThrowMaxSpeed, Math.pow(charge, 0.85)) * massScale
+    );
+    return aimDir.multiplyScalar(speed).addScaledVector(this.velocity, 0.28);
+  }
+
+  public releaseHeldItem(throwIt: boolean, charge = 0): void {
+    if (!this.heldItem) return;
+    const item = this.heldItem;
+    if (item.kind === 'vehicle' || item.kind === 'prop' || item.kind === 'enemy') item.ref.throwAttackId = throwIt ? `hero_throw_${++this.attackCounter}` : undefined;
+    const outVel = throwIt ? this.computeThrowVelocity(charge) : this.velocity.clone().multiplyScalar(0.55);
+    this.heldItem = null;
+    this.isChargingThrow=false;this.throwCharge=0;this.gamepadThrowCharging=false;
+    this.isShielding = false;
+    this.trajectoryLine.visible = false;
+    this.hero.spectralHandGroup.visible = false;
+
+    if (item.kind === 'civilian') {
+      const civ = item.ref;
+      getUpAt(civ.position, civ.up);
+      // Find a reachable support along the actual descent. Never snap through
+      // a roof or sideways into a wall when the carry is cancelled.
+      const release = this.collision.sweepMove(civ.position,
+        civ.up.clone().multiplyScalar(-2.5), 0.29, 1.66, undefined, false);
+      civ.position.copy(release.position);
+      civ.mesh.position.copy(civ.position);
+      civ.state = 'need_help';
+      if (!release.hitGround) this.npcs.applyImpulseAt(
+        civ.position.clone().addScaledVector(civ.up, 0.85), civ.up.clone().multiplyScalar(-1), 0.25);
+      this.sound.playGrab();
+      return;
+    }
+
+    if (item.kind === 'caught_bolt') {
+      this.scene.remove(item.mesh);
+      item.mesh.geometry.dispose();
+      if (throwIt) {
+        const vel = this.computeThrowVelocity(Math.max(0.6, charge));
+        const pos = item.pos.clone();
+        const dir = vel.clone().normalize();
+        const contact = this.collision.raycastSolid(pos, pos.clone().addScaledVector(dir, 12));
+        const hitPos = contact.point;
+        const atkId = `caught_ret_${++this.attackCounter}`;
+        this.enemies.checkProjectileHit(hitPos, vel, 0.45, atkId, 1.6, pos);
+        this.destructibles.applyImpactDamage({
+          source: 'player',
+          pos: hitPos,
+          dir: vel.clone().normalize(),
+          radius: 3.0,
+          force: 32,
+          speed: 45,
+          attackId: atkId,
+        });
+        this.vfx.spawnShockwave(hitPos, 3.6, 0x38bdf8, false, 0.35);
+        this.sound.playThrow(0.9);
+      }
+      return;
+    }
+
+    if (item.kind === 'vehicle' || item.kind === 'prop') {
+      const obj = item.ref;
+      this._releasePos
+        .copy(this.position)
+        .addScaledVector(this.heroForward, obj.radius + 0.75)
+        .addScaledVector(this.heroUp, obj.halfHeight + 0.15);
+      this.sweepCarryPose(item, this._releasePos, this._carryRotation);
+      obj.mesh.position.copy(obj.position);
+      obj.mesh.quaternion.copy(this._carryRotation);
+    }
+
+    if (item.kind === 'vehicle') {
+      this.vehicles.onReleased(item.ref, outVel, throwIt);
+    } else if (item.kind === 'prop') {
+      const p = item.ref;
+      p.isHeld = false;
+      p.isShielded = false;
+      p.asleep = false;
+      p.wasThrown = throwIt;
+      p.velocity.copy(outVel);
+      p.angVel.set((Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4);
+      this.destructibles.updatePropCollider(p);
+    } else if (item.kind === 'enemy') {
+      this.enemies.onReleasedEnemy(item.ref, outVel, throwIt);
+    }
+
+    if (throwIt) {
+      this.throwReleaseTimer = 0.36;
+      this.sound.playThrow(charge);
+      if (this.hero.heroId === 'H02') {
+        this.vfx.spawnShockwave(this.position.clone().addScaledVector(this.heroUp, 1.5), 2.8, 0x20e39b, false, 0.3);
+      }
+    } else {
+      this.sound.playGrab();
+    }
+  }
+
+  public getAltitudeAboveGround(): number {
+    const sup = this.collision.getSupportBelow(this.position, this.heroUp, GAMEPLAY_CONFIG.physics.heroRadius, 0.3);
+    return Math.max(0, this.position.length() - sup.radius);
+  }
+
+  public getDisplaySpeedMps(): number {
+    const actual = this.velocity.length();
+    if (!this.isFlying) return actual;
+    const cfg = GAMEPLAY_CONFIG.flight.levels[this.speedLevel - 1];
+    return actual * (cfg.nominalMps / cfg.actualMps);
+  }
+
+  public getHeldLabel(): string | null {
+    if (!this.heldItem) return null;
+    if (this.heldItem.kind === 'caught_bolt') return 'Proyectil interceptado';
+    return 'name' in this.heldItem.ref ? this.heldItem.ref.name : this.heldItem.ref.label;
+  }
+
+  public getHeldMass(): number | null {
+    if (!this.heldItem) return null;
+    if (this.heldItem.kind === 'vehicle' || this.heldItem.kind === 'prop') return this.heldItem.ref.mass;
+    return null;
+  }
+
+  public getHeldFragilePct(): number | null {
+    if (this.heldItem?.kind === 'prop' && this.heldItem.ref.fragileIntegrity !== undefined) {
+      return this.heldItem.ref.fragileIntegrity;
+    }
+    return null;
+  }
+
+  public getHeldCivilian(): NpcAgent | null {
+    return this.heldItem?.kind === 'civilian' ? this.heldItem.ref : null;
+  }
+
+  private getMoveAxes(gp?: GamepadSnapshot): { moveF: number; moveR: number } {
+    let moveF =
+      (this.keybinds.isActionDown('moveForward', this.keys) ? 1 : 0) -
+      (this.keybinds.isActionDown('moveBack', this.keys) ? 1 : 0);
+    let moveR =
+      (this.keybinds.isActionDown('moveRight', this.keys) ? 1 : 0) -
+      (this.keybinds.isActionDown('moveLeft', this.keys) ? 1 : 0);
+    if (gp?.connected) {
+      if (Math.abs(gp.moveY) > 0.14) moveF = gp.moveY;
+      if (Math.abs(gp.moveX) > 0.14) moveR = gp.moveX;
+    }
+    return { moveF, moveR };
+  }
+
+  public processGamepadFrame(settings: GameSettings, gp: GamepadSnapshot, renderDt = 1 / 60): void {
+    this.gamepadLaserHeld = gp.connected && gp.laserHeld;
+    this.isAiming = this.mouseAimHeld || (gp.connected && gp.aimHeld);
+    if (!gp.connected) {
+      if (this.gamepadThrowCharging) { this.isChargingThrow=false; this.throwCharge=0; this.trajectoryLine.visible=false; }
+      if (this.gamepadJumpHeld) { this.keys.delete(this.keybinds.bindings.jumpAscend); this.isChargingJump=false; this.jumpCharge=0; this.jumpHoldTimer=0; }
+      this.gamepadThrowCharging=false;this.gamepadJumpHeld=false;return;
+    }
+    if (Math.abs(gp.lookX) > 0.01 || Math.abs(gp.lookY) > 0.01) {
+      const frameScale = Math.min(0.1, Math.max(0, renderDt)) * 60;
+      this.cameraRig.rotateByMouse(gp.lookX * 14 * frameScale, gp.lookY * 11 * frameScale, settings);
+    }
+    if (gp.lockPressed) this.selectTarget(false);
+    if (gp.cyclePressed) this.selectTarget(true);
+    if (gp.toggleFlightPressed) { this.onKeyDown(this.keybinds.bindings.toggleFlight, settings); this.onKeyUp(this.keybinds.bindings.toggleFlight); }
+    if (gp.speedUpPressed) { this.onKeyDown(this.keybinds.bindings.speedUp, settings); this.onKeyUp(this.keybinds.bindings.speedUp); }
+    if (gp.speedDownPressed) { this.onKeyDown(this.keybinds.bindings.speedDown, settings); this.onKeyUp(this.keybinds.bindings.speedDown); }
+    if (gp.ascendHeld && !this.gamepadJumpHeld && !this.isFlying) this.onKeyDown(this.keybinds.bindings.jumpAscend,settings);
+    if (!gp.ascendHeld && this.gamepadJumpHeld) this.onKeyUp(this.keybinds.bindings.jumpAscend);
+    this.gamepadJumpHeld=gp.ascendHeld;
+    if (gp.grabPressed) { this.onKeyDown(this.keybinds.bindings.grabCatch, settings); this.onKeyUp(this.keybinds.bindings.grabCatch); }
+    if (gp.chargedAttackPressed) this.triggerChargedStrike();
+    else if (gp.lightAttackPressed) this.triggerLightStrike();
+    if (gp.dodgePressed) this.triggerDodge(gp);
+    if (gp.rushPressed) this.triggerRush();
+    if (gp.impactSlamPressed) { this.onKeyDown(this.keybinds.bindings.impactSlam, settings); this.onKeyUp(this.keybinds.bindings.impactSlam); }
+    if (gp.throwHeld && this.heldItem && this.heldItem.kind !== 'civilian') {
+      this.isChargingThrow = true;
+      this.gamepadThrowCharging = true;
+    }
+    if (gp.throwReleased && this.isChargingThrow) {
+      this.gamepadThrowCharging = false;
+      this.isChargingThrow = false;
+      this.releaseHeldItem(true, this.throwCharge);
+      this.throwCharge = 0;
+    }
+  }
+
+  private updateTrajectoryPreview(originPos: THREE.Vector3, up: THREE.Vector3): void {
+    if (!this.heldItem || this.heldItem.kind === 'civilian' || (!this.isChargingThrow && !this.isAiming)) {
+      this.trajectoryLine.visible = false;
+      return;
+    }
+    this.trajectoryLine.visible = true;
+    const start = this.heldItem.kind === 'caught_bolt' ? this.heldItem.pos : originPos;
+    const v0 = this.computeThrowVelocity(this.isChargingThrow ? Math.max(0.15, this.throwCharge) : 0.75);
+    const attr = this.trajectoryLine.geometry.attributes.position as THREE.BufferAttribute;
+    const g = GAMEPLAY_CONFIG.physics.gravity;
+    for (let i = 0; i < 20; i++) {
+      const t = i * 0.08;
+      const gTerm = 0.5 * g * t * t;
+      attr.setXYZ(
+        i,
+        start.x + v0.x * t - up.x * gTerm,
+        start.y + v0.y * t - up.y * gTerm,
+        start.z + v0.z * t - up.z * gTerm
+      );
+    }
+    attr.needsUpdate = true;
+  }
+
+  public updatePresentation(renderDt: number, alpha: number, elapsed: number, settings: GameSettings): void {
+    const a = THREE.MathUtils.clamp(alpha, 0, 1);
+    this._renderPos.lerpVectors(this.prevPosition, this.position, a);
+    this.hero.root.position.copy(this._renderPos);
+    this.hero.root.quaternion.slerpQuaternions(this.prevHeroQuat, this.heroQuat, a);
+
+    getUpAt(this._renderPos, this._renderUp);
+    this._renderFwd.set(0, 0, 1).applyQuaternion(this.hero.root.quaternion).normalize();
+    this._renderRight.crossVectors(this._renderUp, this._renderFwd).normalize();
+
+    // Render poses read the two last fixed-step poses. In particular this
+    // never changes a carried person's authoritative position before release.
+    const held = this.heldItem;
+    this.hasPresentedGrip = false;
+    if (held) {
+      const mesh = held.kind === 'caught_bolt' ? held.mesh : held.ref.mesh;
+      const position = held.kind === 'caught_bolt' ? held.pos : held.ref.position;
+      mesh.position.lerpVectors(this._carryPreviousPosition, position, a);
+      mesh.quaternion.slerpQuaternions(this._carryPreviousRotation, this._carryRotation, a);
+      const contacts = this.getCarryContacts(held);
+      if (contacts) {
+        this.presentedGrip[0].copy(contacts[0]).applyQuaternion(mesh.quaternion).add(mesh.position);
+        this.presentedGrip[1].copy(contacts[1]).applyQuaternion(mesh.quaternion).add(mesh.position);
+        this.hasPresentedGrip = true;
+      }
+      this.hero.spectralHandGroup.visible = this.hero.heroId === 'H02'
+        && (held.kind === 'vehicle' || held.kind === 'prop');
+      if (this.hero.spectralHandGroup.visible && (held.kind === 'vehicle' || held.kind === 'prop')) {
+        this._invQuat.copy(this.hero.root.quaternion).invert();
+        this.hero.spectralHandGroup.position.subVectors(mesh.position, this._renderPos)
+          .addScaledVector(this._renderUp, -held.ref.halfHeight * 0.65).applyQuaternion(this._invQuat);
+      }
+      this.updateTrajectoryPreview(mesh.position, this._renderUp);
+    } else {
+      this.hero.spectralHandGroup.visible = false;
+      this.trajectoryLine.visible = false;
+    }
+
+    const vRad = this.velocity.dot(this._renderUp);
+    this._velTan.copy(this.velocity).addScaledVector(this._renderUp, -vRad);
+    const horizSpeed = this._velTan.length();
+
+    const cfg = GAMEPLAY_CONFIG.flight.levels[this.speedLevel - 1];
+    const hitLocalX = this.hitReactDir.dot(this._renderRight);
+    const hitLocalZ = this.hitReactDir.dot(this._renderFwd);
+    const landingDur =
+      this.landingIntensity === 'fast'
+        ? GAMEPLAY_CONFIG.transitions.fastLandingDurationSec
+        : GAMEPLAY_CONFIG.transitions.softLandingDurationSec;
+
+    this.hero.updateAnimation(renderDt, {
+      state: this.motionState,
+      speedActual: this.velocity.length(),
+      maxFlightSpeed: cfg.actualMps,
+      horizontalSpeed: horizSpeed,
+      verticalSpeed: vRad,
+      turnRate: this.turnRate,
+      takeoffT: 1 - this.takeoffTimer / GAMEPLAY_CONFIG.flight.takeoffDuration,
+      landingT: this.impactRecoveryTimer > 0 ? this.impactRecoveryTimer / this.impactRecoveryTotal : this.landingTimer / landingDur,
+      landingIntensity: this.landingIntensity,
+      combatT: this.combatState !== 'none' ? this.combatTimer / this.combatDuration : 0,
+      comboStep: this.comboStep,
+      groundSlope: this.groundSlope,
+      isImpactDiving: this.isImpactDiving,
+      isHoldingProp: this.heldItem !== null,
+      isShielding: this.isShielding,
+      opticActive: this.laserActive,
+      throwCharge: this.throwCharge,
+      throwReleaseT: this.throwReleaseTimer / 0.36,
+      hitReactT: this.hitReactTimer > 0 ? this.hitReactTimer / this.hitReactDuration : 0,
+      hitReactLocalX: hitLocalX,
+      hitReactLocalZ: hitLocalZ,
+      accelForward: this.accelForward,
+      elapsed,
+    });
+
+    if (this.hasPresentedGrip) this.hero.poseGripping(this.presentedGrip);
+    if (this.laserActive) this.hero.aimHeadAt(this.laserEnd);
+    this.updateLaserPresentation();
+    const spdNorm = this.isFlying
+      ? THREE.MathUtils.clamp(this.velocity.length() / 145, 0, 1)
+      : THREE.MathUtils.clamp(horizSpeed / GAMEPLAY_CONFIG.ground.sprintSpeed, 0, 1);
+
+    let heldHalfHeight = 0;
+    if (this.heldItem && (this.heldItem.kind === 'vehicle' || this.heldItem.kind === 'prop')) {
+      heldHalfHeight = this.heldItem.ref.halfHeight;
+    }
+
+    this.cameraRig.update(
+      renderDt,
+      {
+        lockTarget: this.lockedTarget ? this.targetCenter(this.lockedTarget) : null,
+        heroPos: this._renderPos,
+        heroVel: this.velocity,
+        isFlying: this.isFlying,
+        flightZone: this.getFlightZone(),
+        isAiming: this.isAiming || this.laserActive,
+        isInCombat: this.isInCombat,
+        isHoldingProp: this.heldItem !== null,
+        heldHalfHeight,
+        heldColliderId: held?.kind === 'vehicle' || held?.kind === 'prop' ? held.ref.colliderId : held?.kind === 'civilian' ? `npc_${held.ref.id}` : null,
+        speedNorm: spdNorm,
+        fovBoost: cfg.fovBoost + this.boostRamp * 6.5,
+        settings,
+      },
+      this.collision
+    );
+  }
+
+  public stepFixed(dt: number, settings: GameSettings, gp: GamepadSnapshot): void {
+    this.prevPosition.copy(this.position);
+    this.prevHeroQuat.copy(this.heroQuat);
+    this._prevUp.copy(this.heroUp);
+
+    getUpAt(this.position, this.heroUp);
+    parallelTransportForward(this._prevUp, this.heroUp, this.heroForward);
+    if (this._prevUp.dot(this.heroUp) < 0.9999999) {
+      this._invQuat.setFromUnitVectors(this._prevUp, this.heroUp);
+      this.velocity.applyQuaternion(this._invQuat);
+    }
+
+    const phys = GAMEPLAY_CONFIG.physics;
+    const groundCfg = GAMEPLAY_CONFIG.ground;
+    const flightCfg = GAMEPLAY_CONFIG.flight;
+    const transCfg = GAMEPLAY_CONFIG.transitions;
+
+    if (this.collisionCooldown > 0) this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
+    if (this.breachFragmentTimer > 0) {
+      this.breachFragmentTimer -= dt;
+      if (this.breachFragmentTimer <= 0) this.breachFragments.clear();
+    }
+    if (this.vehicleBumpCooldown > 0) this.vehicleBumpCooldown = Math.max(0, this.vehicleBumpCooldown - dt);
+    if (this.throwReleaseTimer > 0) this.throwReleaseTimer = Math.max(0, this.throwReleaseTimer - dt);
+    if (this.dodgeIframes > 0) this.dodgeIframes = Math.max(0, this.dodgeIframes - dt);
+    if (this.hitReactTimer > 0) this.hitReactTimer = Math.max(0, this.hitReactTimer - dt);
+    if (this.jumpBufferTimer > 0) this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+    if (this.comboResetTimer > 0) {
+      this.comboResetTimer -= dt;
+      if (this.comboResetTimer <= 0) {
+        this.comboStep = 0;
+        this.comboCount = 0;
+      }
+    }
+
+    this.updateTarget(dt);
+    this.isAiming = this.mouseAimHeld || (gp.connected && gp.aimHeld) || this.keybinds.isActionDown('laser',this.keys) || this.gamepadLaserHeld;
+    const nowSec = performance.now() / 1000;
+    const nearEnemy = this.enemies.findNearestTarget(this.position, 44);
+    this.isInCombat = nearEnemy !== null || nowSec - this.lastCombatTime < 5.0;
+    if (!this.isInCombat && this.heroHp < this.heroMaxHp) {
+      this.heroHp = Math.min(this.heroMaxHp, this.heroHp + 5.5 * dt);
+    }
+
+    if (this.isHoldingLeftMouse) this.meleeHoldTimer += dt;
+    if (this.isChargingJump) {
+      this.jumpHoldTimer += dt;
+      if (this.jumpHoldTimer > groundCfg.superJumpHoldDelaySec) {
+        const elapsedCharge = this.jumpHoldTimer - groundCfg.superJumpHoldDelaySec;
+        this.jumpCharge = Math.min(1, elapsedCharge / groundCfg.superJumpChargeSec);
+      } else {
+        this.jumpCharge = 0;
+      }
+    }
+    if (this.isChargingThrow && this.heldItem) {
+      this.throwCharge = Math.min(1, this.throwCharge + dt / GAMEPLAY_CONFIG.superStrength.throwChargeSec);
+    }
+
+    this.isShielding =
+      this.heldItem !== null &&
+      this.heldItem.kind !== 'civilian' &&
+      this.keybinds.isActionDown('shieldHold', this.keys);
+
+    if (this.combatState !== 'none') {
+      this.combatTimer += dt;
+      const tNorm = this.combatTimer / this.combatDuration;
+      if (!this.combatHitApplied) {
+        if (this.combatState === 'light' && tNorm >= 0.35) {
+          this.combatHitApplied = true;
+          this.resolveCombatHit('light');
+        } else if (this.combatState === 'charged' && tNorm >= 0.5) {
+          this.combatHitApplied = true;
+          this.resolveCombatHit('charged');
+        } else if (this.combatState === 'rush' && tNorm >= 0.25) {
+          this.combatHitApplied = true;
+          this.resolveCombatHit('rush');
+        }
+      }
+      if (this.combatTimer >= this.combatDuration) {
+        this.combatState = 'none';
+        const buffered=this.bufferedStrike;this.bufferedStrike=null;
+        if(buffered==='light')this.triggerLightStrike();else if(buffered==='charged')this.triggerChargedStrike();
+      }
+    }
+
+    const { moveF, moveR } = this.getMoveAxes(gp);
+    const camFwdFlat = this.cameraRig.getFlatForward(this._camFwdFlat);
+    const camRightFlat = this.cameraRig.getFlatRight(this._camRightFlat);
+    const camLook3D = this.cameraRig.getLookDirection(this._camLook3D);
+    const hasMoveAxis = Math.abs(moveF) > 0.01 || Math.abs(moveR) > 0.01;
+
+    if (this.impactRecoveryTimer > 0 && this.canCancelImpactRecovery() && (hasMoveAxis || this.isFlying)) {
+      this.impactRecoveryTimer = 0;
+    }
+
+    if (this.impactRecoveryTimer > 0) {
+      this.impactRecoveryTimer = Math.max(0, this.impactRecoveryTimer - dt);
+      this.velocity.multiplyScalar(Math.exp(-14 * dt));
+      this.motionState = 'aterrizaje_impacto';
+    } else if (this.isImpactDiving) {
+      const vRad = this.velocity.dot(this.heroUp);
+      this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -vRad).multiplyScalar(Math.exp(-3.5 * dt));
+      const newRad = Math.min(vRad - 85 * dt, -GAMEPLAY_CONFIG.impactSlam.diveSpeed - 8);
+      this.velocity.copy(this._velTan).addScaledVector(this.heroUp, newRad);
+
+      this._delta.copy(this.velocity).multiplyScalar(dt);
+      const hit = this.collision.sweepMove(this.position, this._delta, phys.heroRadius, phys.heroHeight);
+      if (hit.hitTag === 'npc' && hit.hitColliderId) this.npcs.hitCollider(hit.hitColliderId,this.velocity);
+      this.position.copy(hit.position);
+      getUpAt(this.position, this.heroUp);
+      const groundR = PLANET_RADIUS + Math.max(SEA_LEVEL, getPlanetElevation(this.heroUp));
+
+      if (hit.hitGround || this.position.length() <= groundR + 0.12) {
+        this.isImpactDiving = false;
+        this.isGrounded = true;
+        this.currentSurface = hit.surface;
+        this.velocity.set(0, 0, 0);
+
+        const dropHeight = Math.max(4, this.fallPeakR - this.position.length());
+        const hRatio = THREE.MathUtils.clamp(dropHeight / GAMEPLAY_CONFIG.impactSlam.heightForMaxPower, 0, 1);
+        this.impactRecoveryTotal = THREE.MathUtils.lerp(transCfg.impactRecoveryMinSec, transCfg.impactRecoveryMaxSec, hRatio);
+        this.impactRecoveryTimer = this.impactRecoveryTotal;
+        this.landingIntensity = 'impact';
+
+        const radius = THREE.MathUtils.lerp(GAMEPLAY_CONFIG.impactSlam.baseRadius, GAMEPLAY_CONFIG.impactSlam.maxRadius, hRatio);
+        const maxForce = Math.min(settings.maxImpactForce, GAMEPLAY_CONFIG.impactSlam.maxForce);
+        const force = THREE.MathUtils.lerp(GAMEPLAY_CONFIG.impactSlam.baseForce, maxForce, hRatio);
+
+        const slamId = `slam_${++this.attackCounter}`;
+        this.vfx.emitImpactLanding(this.position, hit.surface, this.hero.heroId);
+        this.vehicles.applyShockwave(this.position, radius, force * 0.55, slamId);
+        this.destructibles.applyImpactDamage({
+          source: 'player',
+          pos: this.position,
+          dir: this.heroUp.clone().negate(),
+          radius,
+          force,
+          speed: force * 1.1,
+          attackId: slamId,
+        });
+        this.enemies.applyAreaStrike(this.position, this.heroUp.clone(), radius, Math.round(force * 0.95), 22, slamId, true);
+        this.npcs.notifyThreat(this.position, Math.min(34, radius * 3));
+        this.sound.playImpactSlam(hit.surface === 'water');
+        this.cameraRig.addShake(0.32 + hRatio * 0.32, settings);
+        this.callbacks.onImpactLanding?.(this.position.clone(), hit.surface);
+      }
+      this.motionState = 'aterrizaje_impacto';
+    } else if (this.isFlying) {
+      if (this.takeoffTimer > 0) this.takeoffTimer = Math.max(0, this.takeoffTimer - dt);
+
+      const cfg = flightCfg.levels[this.speedLevel - 1];
+      this.isBraking = this.keybinds.isActionDown('airBrake', this.keys) || gp.brakeHeld;
+      this.isBoosting = !this.isBraking && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
+
+      const ascend =
+        (this.keybinds.isActionDown('jumpAscend', this.keys) || gp.ascendHeld ? 1 : 0) -
+        (this.keybinds.isActionDown('descend', this.keys) || gp.descendHeld ? 1 : 0);
+
+      const hasDirectionalInput = hasMoveAxis || ascend !== 0;
+      this.flightInputHoldTime = hasDirectionalInput ? Math.min(1, this.flightInputHoldTime + dt) : 0;
+
+      if (this.isBoosting && hasDirectionalInput) {
+        this.boostRamp = Math.min(1, this.boostRamp + dt / flightCfg.boostRampSec);
+      } else {
+        this.boostRamp = Math.max(0, this.boostRamp - dt * 1.8);
+      }
+
+      const massDamp = 1 / (0.85 + (this.getHeldMass() ?? 0.5) * 0.14);
+      const boostTarget = Math.max(cfg.actualMps * 1.24, flightCfg.boostMaxTravelSpeed);
+      const cruiseMax = THREE.MathUtils.lerp(cfg.actualMps, boostTarget, this.boostRamp);
+      const maxSpd = cruiseMax * (this.heldItem ? Math.min(1, massDamp) : 1);
+
+      if (this.isBraking) {
+        this.velocity.multiplyScalar(Math.exp(-flightCfg.brakeDrag * dt));
+        if (this.velocity.lengthSq() < 0.04) this.velocity.set(0, 0, 0);
+      } else if (this.combatState !== 'rush' && this.combatState !== 'dodge') {
+        this._wishDir.set(0, 0, 0);
+        this._wishDir.addScaledVector(camFwdFlat, moveF);
+        this._wishDir.addScaledVector(camRightFlat, moveR);
+        // Project onto heroUp tangent plane cleanly
+        this._wishDir.addScaledVector(this.heroUp, -this._wishDir.dot(this.heroUp));
+        const rawHorizMag = this._wishDir.length();
+        const analogMag = Math.min(1, rawHorizMag);
+        if (rawHorizMag > 0.001) this._wishDir.multiplyScalar(1 / rawHorizMag);
+
+        const tapEase = THREE.MathUtils.clamp(
+          this.flightInputHoldTime / flightCfg.tapRampDuration,
+          flightCfg.minTapFactor,
+          1.0
+        );
+        const speedFactor = (this.isAiming ? 0.52 : tapEase) * analogMag;
+
+        const targetTanX = this._wishDir.x * maxSpd * speedFactor;
+        const targetTanY = this._wishDir.y * maxSpd * speedFactor;
+        const targetTanZ = this._wishDir.z * maxSpd * speedFactor;
+
+        const vertSpdMax =
+          this.speedLevel >= 3 || this.boostRamp > 0.35 ? flightCfg.verticalSpeedFast : flightCfg.verticalSpeedNormal;
+        const pitchDead = 0.2;
+        const pitchAlongUp = camLook3D.dot(this.heroUp);
+        const effectivePitch =
+          Math.abs(pitchAlongUp) <= pitchDead
+            ? 0
+            : pitchAlongUp - Math.sign(pitchAlongUp) * pitchDead;
+        const lookClimb = !this.isAiming && Math.abs(moveF) > 0.01 ? effectivePitch * moveF * maxSpd * speedFactor * 0.95 : 0;
+        let targetRad = THREE.MathUtils.clamp(
+          lookClimb + ascend * vertSpdMax * (this.isAiming ? 0.6 : tapEase),
+          -vertSpdMax * 1.35,
+          vertSpdMax * 1.35
+        );
+        if (this.takeoffTimer > 0 && targetRad < flightCfg.takeoffUpVel * 0.55) {
+          targetRad = flightCfg.takeoffUpVel * 0.72;
+        }
+
+        const vRad = this.velocity.dot(this.heroUp);
+        this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -vRad);
+
+        const baseRate = (cfg.accel / Math.max(14, cfg.actualMps)) * 3.4;
+        const curDot = this._velTan.dot(this._wishDir);
+        const horizRate =
+          rawHorizMag > 0.01
+            ? curDot < -1.5
+              ? baseRate * flightCfg.reverseBoostMult
+              : baseRate
+            : flightCfg.hoverStopRate;
+        const vertRate = ascend !== 0 || Math.abs(lookClimb) > 0.5 ? Math.max(8.5, baseRate) : flightCfg.hoverStopRate;
+
+        const hAlpha = 1 - Math.exp(-horizRate * dt);
+        const vAlpha = 1 - Math.exp(-vertRate * dt);
+        this._velTan.x = THREE.MathUtils.lerp(this._velTan.x, targetTanX, hAlpha);
+        this._velTan.y = THREE.MathUtils.lerp(this._velTan.y, targetTanY, hAlpha);
+        this._velTan.z = THREE.MathUtils.lerp(this._velTan.z, targetTanZ, hAlpha);
+        const nextRad = THREE.MathUtils.lerp(vRad, targetRad, vAlpha);
+
+        this.velocity.copy(this._velTan).addScaledVector(this.heroUp, nextRad);
+        if (!hasDirectionalInput && this.velocity.lengthSq() < 0.03) {
+          this.velocity.set(0, 0, 0);
+        }
+      }
+
+      this.fallPeakR = Math.max(this.fallPeakR, this.position.length());
+      this._delta.copy(this.velocity).multiplyScalar(dt);
+      const residual = this._delta.clone();
+      let hit = this.collision.sweepMove(this.position, residual, phys.heroRadius, phys.heroHeight, this.breachFragments, false);
+      let attackId: string | undefined;
+      let pierced = false;
+      for (let pass = 0; pass < 5; pass++) {
+        const contact = hit.firstSolid;
+        if (!contact?.colliderId || (contact.tag !== 'wall' && contact.tag !== 'building' && contact.tag !== 'column')) break;
+        const normalSpeed = -this.velocity.dot(contact.normal);
+        if (normalSpeed <= 42) break;
+        attackId ??= `pierce_${++this.attackCounter}`;
+        const broken = this.destructibles.applyImpactDamage({
+          source: 'player', pos: contact.point, dir: this.velocity.clone().normalize(), radius: 0.75,
+          force: Math.min(240, normalSpeed * 2.8), speed: normalSpeed, attackId,
+        }, contact.colliderId, this.breachFragments);
+        if (!broken || this.collision.getBoxById(contact.colliderId)) break;
+        // The struck panel's fragments still hit other bodies while the hero clears the opening.
+        this.breachFragmentTimer = 0.18;
+        pierced = true;
+        this.velocity.multiplyScalar(0.94);
+        residual.multiplyScalar((1 - contact.fraction) * 0.94);
+        hit = this.collision.sweepMove(contact.position, residual, phys.heroRadius, phys.heroHeight, this.breachFragments, false);
+      }
+      if (pierced) {
+        this.vfx.emitDustBurst(hit.position, 8);
+        this.sound.playPanelBreak();
+      }
+      if (hit.hitTag === 'npc' && hit.hitColliderId) this.npcs.hitCollider(hit.hitColliderId,this.velocity);
+      this.position.copy(hit.position);
+      getUpAt(this.position, this.heroUp);
+
+      const vRadPost = this.velocity.dot(this.heroUp);
+
+      if (hit.hitSolid) {
+        const intoWall = this.velocity.dot(hit.normal);
+        const impactSpd = -intoWall;
+        if (impactSpd > 0) {
+          if (impactSpd > flightCfg.hardImpactMinSpeed && this.collisionCooldown <= 0) {
+            const impactId = `flyhit_${++this.attackCounter}`;
+            this.destructibles.applyImpactDamage({
+              source: 'player',
+              pos: hit.firstSolid?.point ?? this.position.clone().addScaledVector(this.heroUp, 1),
+              dir: this.velocity.clone().normalize(),
+              radius: 2.0,
+              force: Math.min(48, impactSpd * 0.6),
+              speed: impactSpd,
+              attackId: impactId,
+            }, hit.hitTag === 'wall' || hit.hitTag === 'building' || hit.hitTag === 'column' ? hit.hitColliderId ?? undefined : undefined);
+            if (hit.hitTag === 'vehicle' && hit.hitColliderId) {
+              this.vehicles.applyPushFromHero(hit.hitColliderId, this.velocity.clone().normalize(), Math.min(18, impactSpd * 0.35));
+            }
+            this.triggerHitReaction(hit.normal, 0.32);
+            this.velocity.addScaledVector(hit.normal, impactSpd * 1.35);
+            this.velocity.multiplyScalar(0.38);
+            this.cameraRig.addShake(Math.min(0.45, impactSpd / 130), settings);
+            this.sound.playHardCollision();
+            this.vfx.emitDustBurst(this.position.clone().addScaledVector(this.heroUp, 1), 10);
+            this.collisionCooldown = 0.65;
+            this.callbacks.onHighSpeedCollision?.();
+          } else if (impactSpd > flightCfg.grazeSpeedMax) {
+            this.velocity.addScaledVector(hit.normal, impactSpd * 1.08);
+            this.velocity.multiplyScalar(0.84);
+          } else {
+            this.velocity.addScaledVector(hit.normal, impactSpd);
+          }
+        }
+      } else if (
+        hit.hitGround &&
+        this.takeoffTimer <= 0 &&
+        !this.keybinds.isActionDown('jumpAscend', this.keys) &&
+        !gp.ascendHeld &&
+        (this.keybinds.isActionDown('descend', this.keys) || gp.descendHeld || vRadPost < -1.8)
+      ) {
+        const landVy = Math.abs(vRadPost);
+        this.isFlying = false;
+        this.isGrounded = true;
+        this.coyoteTimer = groundCfg.coyoteTimeSec;
+        this.boostRamp = 0;
+        this.currentSurface = hit.surface;
+        this.groundSupportColliderId = hit.hitColliderId;
+        this.velocity.addScaledVector(this.heroUp, -vRadPost);
+        this.landingIntensity = landVy >= transCfg.softLandingMaxVy ? 'fast' : 'soft';
+        this.landingTimer = this.landingIntensity === 'fast' ? transCfg.fastLandingDurationSec : transCfg.softLandingDurationSec;
+        this.sound.playFootstep(hit.surface, landVy >= transCfg.softLandingMaxVy ? 1.25 : 0.85);
+        if (landVy >= transCfg.softLandingMaxVy) {
+          this.vfx.emitDustBurst(this.position, 5);
+        }
+      }
+
+      this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -this.velocity.dot(this.heroUp));
+      const horizSpeed = this._velTan.length();
+      const targetFwd =
+        this.isAiming || this.isShielding
+          ? camFwdFlat
+          : horizSpeed > 1.8
+            ? this._velTan.clone().multiplyScalar(1 / horizSpeed)
+            : camFwdFlat;
+      const yawRate = horizSpeed > 25 ? 10 : 14;
+      this.heroForward.lerp(targetFwd, 1 - Math.exp(-yawRate * dt));
+      parallelTransportForward(this.heroUp, this.heroUp, this.heroForward);
+
+      if (this.combatState === 'light') this.motionState = 'golpe_ligero';
+      else if (this.combatState === 'charged') this.motionState = 'golpe_cargado';
+      else if (this.combatState === 'dodge') this.motionState = 'esquiva';
+      else if (this.combatState === 'rush') this.motionState = 'embestida';
+      else if (this.isShielding) this.motionState = 'escudo';
+      else if (this.takeoffTimer > 0) this.motionState = 'despegue';
+      else if (this.isBraking && this.velocity.length() > 3.5) this.motionState = 'frenado';
+      else if (this.velocity.length() > 3.0) this.motionState = 'vuelo_desplazamiento';
+      else this.motionState = 'vuelo_estacionario';
+
+      this.trailTimer += dt;
+      const spdNorm = THREE.MathUtils.clamp(this.velocity.length() / 160, 0, 1);
+      if (settings.speedEffects && this.trailTimer >= 0.035) {
+        this.trailTimer = 0;
+        this.vfx.emitFlightTrail(this.position.clone().addScaledVector(this.heroUp, 1.0), this.velocity, this.hero.heroId, spdNorm);
+      }
+    } else {
+      // ============ SPHERICAL GROUND MOVEMENT ============
+      this.isBraking = false;
+      this.boostRamp = 0;
+      const isSlowWalk = this.keybinds.isActionDown('walkSlow', this.keys);
+      const isSprint = !isSlowWalk && !this.isAiming && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
+      this.isBoosting = isSprint;
+
+      const massSlowdown = this.heldItem ? 1 / (0.85 + (this.getHeldMass() ?? 0.4) * 0.16) : 1;
+      const maxGroundSpd = (isSlowWalk ? groundCfg.walkSpeed : isSprint ? groundCfg.sprintSpeed : groundCfg.runSpeed) * Math.min(1, massSlowdown);
+
+      this._wishDir.set(0, 0, 0);
+      this._wishDir.addScaledVector(camFwdFlat, moveF);
+      this._wishDir.addScaledVector(camRightFlat, moveR);
+      this._wishDir.addScaledVector(this.heroUp, -this._wishDir.dot(this.heroUp));
+      if (this.isChargingJump && this.isGrounded) {
+        this._wishDir.set(0, 0, 0);
+        this.velocity.set(0, 0, 0);
+        this.isBoosting = false;
+      }
+      const rawWishLen = this._wishDir.length();
+      const analogMag = Math.min(1, rawWishLen);
+      const hasInput = rawWishLen > 0.01;
+      if (hasInput) this._wishDir.multiplyScalar(1 / rawWishLen);
+
+      let vRad = this.velocity.dot(this.heroUp);
+      this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -vRad);
+
+      if (this.combatState === 'none') {
+        const curDot = this._velTan.dot(this._wishDir);
+        const rate = !this.isGrounded
+          ? groundCfg.airControlRate
+          : !hasInput
+            ? groundCfg.groundBrakeRate
+            : curDot < -0.25
+              ? groundCfg.groundReverseRate
+              : groundCfg.groundAccelRate;
+        const alpha = 1 - Math.exp(-rate * dt);
+        const tX = hasInput ? this._wishDir.x * maxGroundSpd * analogMag : 0;
+        const tY = hasInput ? this._wishDir.y * maxGroundSpd * analogMag : 0;
+        const tZ = hasInput ? this._wishDir.z * maxGroundSpd * analogMag : 0;
+        this._velTan.x = THREE.MathUtils.lerp(this._velTan.x, tX, alpha);
+        this._velTan.y = THREE.MathUtils.lerp(this._velTan.y, tY, alpha);
+        this._velTan.z = THREE.MathUtils.lerp(this._velTan.z, tZ, alpha);
+        if (!hasInput && this._velTan.lengthSq() < 0.01) {
+          this._velTan.set(0, 0, 0);
+        }
+      }
+
+      vRad -= phys.gravity * dt;
+      if (vRad < -phys.maxFallSpeed) vRad = -phys.maxFallSpeed;
+      this.velocity.copy(this._velTan).addScaledVector(this.heroUp, vRad);
+
+      const prevGrounded = this.isGrounded;
+      this._delta.copy(this.velocity);
+      if (prevGrounded && this.groundSupportColliderId && this.vehicles.getSurfaceVelocityByColliderId(this.groundSupportColliderId, this._surfVel)) {
+        this._delta.add(this._surfVel);
+      }
+      this._delta.multiplyScalar(dt);
+
+      const hit = this.collision.sweepMove(this.position, this._delta, phys.heroRadius, phys.heroHeight);
+      this.position.copy(hit.position);
+      getUpAt(this.position, this.heroUp);
+
+      if (hit.hitSolid && hit.hitTag === 'vehicle' && hit.hitColliderId) {
+        const spd = this._velTan.length();
+        if (spd > groundCfg.carBumpPushMinSpeed && this.vehicleBumpCooldown <= 0) {
+          this.vehicles.applyPushFromHero(hit.hitColliderId, this._velTan.clone().normalize(), spd * 0.45);
+          this.vehicleBumpCooldown = groundCfg.carBumpCooldownSec;
+        }
+      }
+
+      const sup = this.collision.getSupportBelow(this.position, this.heroUp, phys.heroRadius, phys.stepAllowance);
+      const r = this.position.length();
+      const postRadVel = this.velocity.dot(this.heroUp);
+      const snapAllowance = prevGrounded ? phys.groundSnapDist : 0.16;
+
+      if (postRadVel <= 0.1 && r <= sup.radius + snapAllowance) {
+        if (!prevGrounded) {
+          const impactVy = Math.abs(postRadVel);
+          if (impactVy >= transCfg.softLandingMaxVy) {
+            this.landingIntensity = 'fast';
+            this.landingTimer = transCfg.fastLandingDurationSec;
+            this.sound.playFootstep(sup.surface, 1.3);
+            this.vfx.emitDustBurst(this.position, 6);
+          } else if (impactVy > 3.2) {
+            this.landingIntensity = 'soft';
+            this.landingTimer = transCfg.softLandingDurationSec;
+            this.sound.playFootstep(sup.surface, 0.85);
+          }
+        }
+        this.position.copy(this.heroUp).multiplyScalar(sup.radius);
+        this.velocity.addScaledVector(this.heroUp, -postRadVel);
+        this.isGrounded = true;
+        this.coyoteTimer = groundCfg.coyoteTimeSec;
+        this.groundSupportColliderId = sup.colliderId;
+        this.fallPeakR = sup.radius;
+        this.currentSurface = sup.surface;
+
+        this._aheadPt.copy(this.position).addScaledVector(this.heroForward, 0.9);
+        const supAhead = this.collision.getSupportBelow(this._aheadPt, this.heroUp, phys.heroRadius, 0.9);
+        this.groundSlope = Math.atan2(supAhead.radius - sup.radius, 0.9);
+
+        if (this.jumpBufferTimer > 0 && this.impactRecoveryTimer <= 0) {
+          this.jumpBufferTimer = 0;
+          this.executeJump(0);
+        }
+      } else {
+        this.isGrounded = false;
+        this.groundSupportColliderId = null;
+        this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+        this.fallPeakR = Math.max(this.fallPeakR, this.position.length());
+        this.groundSlope = 0;
+      }
+
+      this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -this.velocity.dot(this.heroUp));
+      const horizSpeed = this._velTan.length();
+      const turnRateGround = THREE.MathUtils.lerp(
+        groundCfg.turnRateSlow,
+        groundCfg.turnRateFast,
+        THREE.MathUtils.clamp(horizSpeed / groundCfg.sprintSpeed, 0, 1)
+      );
+      if (this.isAiming || this.isShielding) {
+        this.heroForward.lerp(camFwdFlat, 1 - Math.exp(-groundCfg.turnRateSlow * dt));
+        parallelTransportForward(this.heroUp, this.heroUp, this.heroForward);
+      } else if (hasInput && horizSpeed > 0.3 && this.combatState === 'none') {
+        this.heroForward.lerp(this._wishDir, 1 - Math.exp(-turnRateGround * dt));
+        parallelTransportForward(this.heroUp, this.heroUp, this.heroForward);
+      }
+
+      if (this.landingTimer > 0) this.landingTimer = Math.max(0, this.landingTimer - dt);
+
+      const finalRadVel = this.velocity.dot(this.heroUp);
+      if (this.combatState === 'light') this.motionState = 'golpe_ligero';
+      else if (this.combatState === 'charged') this.motionState = 'golpe_cargado';
+      else if (this.combatState === 'dodge') this.motionState = 'esquiva';
+      else if (this.combatState === 'rush') this.motionState = 'embestida';
+      else if (this.isShielding) this.motionState = 'escudo';
+      else if (this.isChargingJump && this.jumpHoldTimer > groundCfg.superJumpHoldDelaySec) this.motionState = 'supersalto_carga';
+      else if (!this.isGrounded) this.motionState = finalRadVel > 1.5 ? 'salto' : 'caida';
+      else if (this.landingTimer > 0 && horizSpeed < 3.0) this.motionState = 'aterrizaje_normal';
+      else if (horizSpeed < 0.35) this.motionState = 'reposo';
+      else if (isSlowWalk || horizSpeed < 4.8) this.motionState = 'caminar';
+      else if (isSprint && horizSpeed > 13.0) this.motionState = 'sprint';
+      else this.motionState = 'correr';
+
+      if (this.isGrounded && horizSpeed > 0.85 && this.combatState === 'none') {
+        const interval = isSlowWalk ? 0.52 : isSprint ? 0.22 : 0.34;
+        this.footstepTimer += dt;
+        if (this.footstepTimer >= interval) {
+          this.footstepTimer = 0;
+          this.sound.playFootstep(this.currentSurface, isSprint ? 1.15 : isSlowWalk ? 0.55 : 0.85);
+        }
+      }
+    }
+
+    this.npcs.resolveHeroContacts(this.position, this.velocity, this.heroUp, phys.heroRadius, phys.heroHeight);
+    // NaN or deep underground spherical safety guard
+    if (
+      Number.isNaN(this.position.x) ||
+      Number.isNaN(this.position.y) ||
+      Number.isNaN(this.position.z) ||
+      this.position.length() < PLANET_RADIUS - 30
+    ) {
+      this.spawnAt(getCentralStartWorldPos(), Math.PI, false);
+      return;
+    }
+
+    if (this.lockedTarget && (this.isInCombat || this.isAiming)) {
+      const toward = this.lockedTarget.position.clone().sub(this.position);
+      toward.addScaledVector(this.heroUp, -toward.dot(this.heroUp));
+      if (toward.lengthSq() > 0.01) this.heroForward.lerp(toward.normalize(), 1 - Math.exp(-16 * dt)).normalize();
+    }
+    // Keep hero quaternion synced cleanly with local tangent basis
+    this.computeHeroQuat(this.heroUp, this.heroForward, this.heroQuat);
+    this.updateCarriedBody();
+    this.updateLaser(dt);
+
+    // Track angular rate & acceleration for procedural animation lean
+    parallelTransportForward(this._prevUp, this.heroUp, this.prevForwardSnap);
+    this._crossTmp.crossVectors(this.prevForwardSnap, this.heroForward);
+    const sinAng = this._crossTmp.dot(this.heroUp);
+    this.prevForwardSnap.copy(this.heroForward);
+    this.turnRate = THREE.MathUtils.lerp(this.turnRate, sinAng / Math.max(0.008, dt), 1 - Math.exp(-10 * dt));
+
+    this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -this.velocity.dot(this.heroUp));
+    const curHoriz = this._velTan.length();
+    const instantAccel = (curHoriz - this.lastHorizSpeed) / Math.max(0.008, dt);
+    this.lastHorizSpeed = curHoriz;
+    this.accelForward = THREE.MathUtils.lerp(this.accelForward, THREE.MathUtils.clamp(instantAccel / 32, -1, 1), 1 - Math.exp(-9 * dt));
+
+    if (this.heldItem) {
+      this.grabPrompt = null;
+      this.catchPrompt = null;
+      this.pushPrompt = null;
+    } else {
+      const heroCenter = this._centerScratch.copy(this.position).addScaledVector(this.heroUp, 1.1);
+      const catchBolt = this.enemies.findNearestCatchableBolt(heroCenter, GAMEPLAY_CONFIG.superStrength.catchReach);
+      this.catchPrompt = catchBolt ? `[${this.keybinds.formatCode(this.keybinds.bindings.grabCatch)}] ¡Atrapar proyectil!` : null;
+
+      const near = this.findNearestGrabbable();
+      const grabKey = this.keybinds.formatCode(this.keybinds.bindings.grabCatch);
+      const pushKey = this.keybinds.formatCode(this.keybinds.bindings.pushProp);
+      this.grabPrompt = near ? `[${grabKey}] ${near.label}` : null;
+      this.pushPrompt = near && (near.kind === 'vehicle' || near.kind === 'prop') ? `[${pushKey}] Empujar` : null;
+    }
+  }
+}

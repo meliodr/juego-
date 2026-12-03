@@ -1,0 +1,27 @@
+{
+  "assetId": "ph_portable_generator_1k",
+  "author": "James Ray Cock",
+  "source": "https://polyhaven.com/a/portable_generator",
+  "license": "CC0-1.0",
+  "licenseUrl": "https://polyhaven.com/license",
+  "package": {
+    "id": "pkg_44f87256388b6491daa57514",
+    "version": "0.1.1",
+    "sourceManifestSha256": "9ad72581530acaa3ae316e9cf2ede9d2c37ce89edaee2dc90bef8aeb6e68e85a"
+  },
+  "model": {
+    "file": "model.glb",
+    "bytes": 5713808,
+    "sha256": "949f811abc64d2526ccd201441e1684ae1bf26d2cbe592ab6711aae201094a5b",
+    "dimensionsMeters": [
+      0.818340808,
+      0.576923239,
+      0.56400001
+    ]
+  },
+  "receipt": {
+    "verifiedFiles": 4,
+    "sourceValidationPassed": true,
+    "copiedSha256Verified": true
+  }
+}

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+output/
+.checkpoints/
+
+# Modelos opcionales distribuidos fuera de este repositorio
+/public/assets/bahia-vector-v47r/
+/public/assets/hero-v49/
