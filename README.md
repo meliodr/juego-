@@ -1,5 +1,16 @@
 # IMPACT: BEYOND
 
+## Fab — actualización del 03/12/2026
+
+[Catálogo maestro](docs/FAB_CATALOGO_MAESTRO.csv): **137 URLs únicas** (127 anteriores + 7 Free público + 3 promociones nuevas); 12 SELECCIONAR, 30 PROBAR, 69 RESERVAR, 26 DESCARTAR. [Lote 08](docs/FAB_AUDITORIA_LOTE08_2026-12-03.md) documenta 3 revalidaciones, 3 vencimientos y 10 nuevas fichas. 131 entradas con Free observado históricamente, 3 promociones vigentes y 3 caducadas; no significa 137 gratuitos actualmente. Totales inferiores son históricos.
+
+**Prioridades:** P0 City Street Props y Modular Urban houses siguen Free; Chaos Debris Optimizer Lite sigue Free, UE5.7/5.8 Windows declarado, probar solo con cuello de botella medido y colecciones planas. P1 [RamsterZ](https://www.fab.com/listings/9319491d-0e91-422c-9b67-ad4bf6c01a02) (44 clips, 25 en pareja) para agarre/combate sincronizado; [VanillaLoop](https://www.fab.com/listings/5b737d10-b4cd-4294-8f6b-757b9088039d) (15 clips, Manny) para interacción; [MoCap Online](https://www.fab.com/listings/64c53af0-dcb7-4483-9d65-5cbc84bd9a93) para animaciones civiles; [Interface & Item Sounds](https://www.fab.com/listings/78e31bcc-adfc-4816-8e10-609320deeeb1) (117 WAV) para UI. No sustituir controladores ni implementar nuevas dependencias automáticamente.
+
+**Promociones:** Absorption FX, Post-Apocalyptic Factory y Advanced Companion Drone caducaron 01/12; fichas actuales con Buy now y precio oculto. Bloquear adquisición sin prueba de propiedad o gratuidad actual; conservar decisiones técnicas históricas condicionadas a licencia. [Oferta oficial](https://www.fab.com/limited-time-free) hasta 15/12/2026 09:59 ET (10:59 RD): Modular Subway Tunnels PROBAR cuando exista hito subterráneo (UE5.6+ declarado), NPC Eyes Sight PRO RESERVAR (preferir percepción nativa), Toy Maker's Workshop DESCARTAR. No reclamar ni aceptar términos.
+
+Los 137 registros conservan propiedad/instalación NO_VERIFICADO y prueba NO_EJECUTADO: navegador de origen no disponible, sin editor. No comprar, descargar, instalar, entrenar IA ni enviar archivos NoAI a generadores. Mantener juego privado offline, RD$0, sistemas funcionales y rollback. Reutilizar lo máximo y crear lo mínimo.
+
+
 ## Fab — actualización del 30/11/2026
 
 [Catálogo maestro](docs/FAB_CATALOGO_MAESTRO.csv): **127 URLs únicas** (120 anteriores + 7 nuevas Free público), 12 SELECCIONAR, 25 PROBAR, 65 RESERVAR, 25 DESCARTAR. [Lote 07](docs/FAB_AUDITORIA_LOTE07_2026-11-30.md) documenta las fichas, seis revalidaciones y tres ofertas oficiales. Los totales inferiores son históricos; no se revalidaron todos los precios antiguos. No equivale a compatibilidad probada ni propiedad.
