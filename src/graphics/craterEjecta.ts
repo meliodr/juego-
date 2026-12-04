@@ -16,7 +16,7 @@ interface Fragment {
 
 export class CraterEjecta {
   private readonly mesh = new T.InstancedMesh(new T.DodecahedronGeometry(1),
-    new T.MeshStandardMaterial({ color: 0x83786a, roughness: .91, flatShading: true }), 72);
+    new T.MeshStandardMaterial({ color: 0x83786a, roughness: .91, flatShading: true }), 96);
   private readonly shards: Fragment[] = [];
   private readonly obj = new T.Object3D();
   private readonly up = new T.Vector3();
@@ -31,8 +31,8 @@ export class CraterEjecta {
 
   burst(c: Crater, speed: number): void {
     const power = T.MathUtils.clamp((speed - 21) / 95, 0, 1);
-    const count = 10 + Math.round(power * 22);
-    this.shards.splice(0, Math.max(0, this.shards.length + count - 72));
+    const count = 14 + Math.round(power * 30);
+    this.shards.splice(0, Math.max(0, this.shards.length + count - this.mesh.instanceMatrix.count));
     for (let i = 0; i < count; i++) {
       const a = (i + Math.random()) * Math.PI * 2 / count;
       const out = c.east.clone().multiplyScalar(Math.cos(a)).addScaledVector(c.north, Math.sin(a));
@@ -43,7 +43,7 @@ export class CraterEjecta {
       v.addScaledVector(dir, 3 + 5 * power + Math.random() * 6);
       this.shards.push({ position: dir.multiplyScalar(floor + size), velocity: v, floor, nextProbe: 0,
         scale: new T.Vector3(size*1.3, size*.76, size), rotation: new T.Euler(a, a*2, a*.8),
-        spin: 1.6 + 5*Math.random(), life: 4.2 + 1.6*Math.random(), settled: false });
+        spin: 1.6 + 5*Math.random(), life: 8 + 5*Math.random(), settled: false });
     }
   }
 

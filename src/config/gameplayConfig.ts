@@ -17,7 +17,7 @@ export const GAMEPLAY_CONFIG = {
     stepAllowance: 0.72, // m: altura máxima de escalón/bordillo superable sin saltar
     groundSnapDist: 0.65, // m: distancia máxima para mantener contacto al bajar pendientes/escalones
     maxSweepStep: 0.34, // m: paso máximo por sub-iteración de barrido continuo
-    maxFlightAltitude: 760, // m: techo atmosférico sobre radio planetario
+    maxFlightAltitude: 2200, // m sobre el radio del planeta, incluye la órbita desde la que se ve el disco completo
   },
   ground: {
     walkSpeed: 1.85, // m/s: marcha de calle (Ctrl)
@@ -26,9 +26,10 @@ export const GAMEPLAY_CONFIG = {
     groundAccelRate: 8.0, // 1/s: se alcanza el 90% de velocidad en unos 0,29 s
     groundBrakeRate: 15.0, // 1/s: distancia corta de apoyo al detenerse
     groundReverseRate: 13.0, // 1/s: transferencia de peso antes de invertir la marcha
-    airControlRate: 9.5, // 1/s: corrección de trayectoria durante el salto
-    baseJumpVel: 18.6, // m/s: salto normal (~6.5 m de altura)
-    superJumpMaxVel: 29.2, // m/s: supersalto máximo cargado (~16.1 m)
+    airControlRate: 2.5, // 1/s: corrección lateral limitada en caída libre
+    fallGravity: 12.0, // m/s²: aceleración radial del héroe sin sustentación
+    baseJumpVel: 12.5, // m/s: salto normal (~6.5 m de altura)
+    superJumpMaxVel: 19.7, // m/s: supersalto máximo cargado (~16.1 m)
     superJumpHoldDelaySec: 0.08, // s: retardo breve antes de mostrar postura/barra de carga
     superJumpChargeSec: 0.60, // s: tiempo de carga completa hasta superJumpMaxVel
     coyoteTimeSec: 0.13, // s: tolerancia para saltar justo al salir de un borde
@@ -42,7 +43,6 @@ export const GAMEPLAY_CONFIG = {
     defaultLevel: 2 as const, // nivel inicial (Vuelo urbano) operativo sin ciclar
     takeoffDuration: 0.36, // s: duración del impulso inicial desde suelo
     takeoffUpVel: 11.5, // m/s: impulso vertical al despegar desde reposo/carrera
-    airCatchMinUpVel: 2.5, // m/s: velocidad vertical mínima garantizada al activar vuelo cayendo
     hoverStopRate: 8.8, // 1/s: amortiguación exponencial al soltar dirección para flotar sin oscilar
     brakeDrag: 12.0, // 1/s: frenado aéreo activo (X)
     brakePoseHoldSec: 0.26, // s: tiempo de postura visible tras absorber la velocidad

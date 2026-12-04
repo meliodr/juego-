@@ -234,6 +234,31 @@ for(const area of areas){
     staticCalls,looseCalls,triangles,maxSurfaceErrorM:maxSurfaceError});
 }
 assert.equal(physics.length,5);
+// A laser split carries an existing flight aperture with the displaced section, including after load.
+const tower = targets.find(lot => lot.id === areas.find(a=>a.regionId==='central').buildings.find(b=>b.name==='Torre del Estuario').id);
+const region = regions.getRegion('central');
+regions.updateStreaming(region.def.frame.origin,new THREE.Vector3());
+const start = new THREE.Vector3(...tower.start), finish = new THREE.Vector3(...tower.end);
+const observer = new THREE.Vector3(...tower.observer), up = region.def.frame.up;
+const eye = observer.clone().addScaledVector(up,5.5);
+const high = start.clone().lerp(finish,.5).addScaledVector(up,5.5);
+const direction = high.clone().sub(eye).normalize();
+const contact = collision.raycastSolid(eye,high.clone().addScaledVector(direction,6));
+assert(contact.colliderId);
+assert.equal(destructibles.applyImpactDamage({source:'player',pos:contact.point,dir:direction,perforate:true,
+  radius:.75,force:200,speed:125,attackId:'flight_aperture'},contact.colliderId),1);
+for(let i=0;i<=30 && !cuts.snapshot().length;i++) {
+  const endpoint = start.clone().lerp(finish,i/30);
+  const hit = collision.raycastSolid(observer,endpoint.clone().addScaledVector(endpoint.clone().sub(observer).normalize(),3));
+  cuts.hit(hit.colliderId,hit.point); cuts.update(.04);
+}
+const piercedCut = JSON.parse(JSON.stringify(cuts.snapshot()));
+assert.equal(piercedCut[0]?.holes?.length,1);
+cuts.update(2);
+cuts.restore(); cuts.restore(piercedCut);
+assert.deepEqual(cuts.snapshot(),piercedCut);
+assert(cuts.getStatus().cuts[0].upperColliders>0);
+cuts.restore();
 mkdirSync('output/colossus-qa', { recursive:true });
 writeFileSync('output/colossus-qa/architecture.json', JSON.stringify({ testedHeights: 2, cities: report }, null, 2));
 writeFileSync('output/colossus-qa/neighborhood-physics.json', JSON.stringify(physics,null,2));

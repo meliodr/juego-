@@ -1,3 +1,4 @@
+import { animateVegetation } from './vegetationWind';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { loadStreetTree } from './streetCanopy';
@@ -30,9 +31,27 @@ export async function forestBroadleafCanopies() {
     shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
       '#include <normal_fragment_begin>\nif (!gl_FrontFacing) normal = -normal;');
   };
+  const scannedMaterial = (scan.far.material as THREE.MeshStandardMaterial).clone();
+  scannedMaterial.onBeforeCompile = distantMaterial.onBeforeCompile;
+  animateVegetation(scannedMaterial,'canopy',.36);
+  animateVegetation(distantMaterial,'canopy',.36);
   // Crown transforms are already scaled/rotated for each living tree by WorldLife.
   const detailed = scan.far.geometry.clone().translate(0,-4.93,0).scale(1/2.8,1/2.56,1/2.8);
-  const trunk = scan.distantWood.geometry.clone().scale(2.85,.221,2.85).translate(0,-.5,0);
+  const trunk = scan.distantWood.geometry.clone();
+  // Flare the photographed bark at the ground contact. The lowest tips extend below sloping forest soil.
+  const wood = trunk.getAttribute('position');
+  for (let i = 0; i < wood.count; i++) {
+    const x = wood.getX(i), y = wood.getY(i), z = wood.getZ(i);
+    if (y >= .72) continue;
+    const foot = 1 - THREE.MathUtils.smoothstep(y, 0, .72);
+    const angle = Math.atan2(z,x);
+    const ridge = (.5 + .5 * Math.cos(5 * angle + .8 * Math.sin(angle))) ** 1.6;
+    const width = 1 + foot * (.44 + 1.15 * ridge);
+    wood.setXYZ(i, x * width, y - foot * (.14 + .13 * ridge), z * width);
+  }
+  trunk.computeVertexNormals();
+  trunk.scale(2.85,.221,2.85).translate(0,-.5,0);
+  trunk.computeBoundingSphere();
   // Understory grows from many short sprigs. Reuse the photographed leaves at shrub scale.
   const shrub = detailed.clone();
   const positions = shrub.getAttribute('position');
@@ -49,5 +68,5 @@ export async function forestBroadleafCanopies() {
     indices.push(root,root+1,root+2,root,root+2,root+3);
   }
   shrub.setIndex(indices);shrub.computeBoundingSphere();
-  return {detailed, detailedMaterial:scan.far.material, distant, distantMaterial, trunk, bark:scan.wood.material, shrub};
+  return {detailed, detailedMaterial:scannedMaterial, distant, distantMaterial, trunk, bark:scan.wood.material, shrub};
 }

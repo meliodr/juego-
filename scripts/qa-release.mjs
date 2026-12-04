@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 
 const url = process.argv[2] ?? 'http://127.0.0.1:4256/';
@@ -33,7 +33,8 @@ const waitForPlaying = () => page.waitForFunction(() => window.__IMPACT_DEMO__.g
 
 try {
   await open();
-  assert.match(await page.title(), /0\.1\.5/);
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(await page.title(), 'IMPACT: BEYOND ' + version);
   await page.locator('#btn-play').click();
   await waitForPlaying();
   assert.equal((await getState()).isFlying, false);
@@ -48,7 +49,9 @@ try {
     'archipielago_este', 'canon_oeste', 'costa_ambar', 'altos_de_lumbre', 'villa_olivar', 'nova_austral',
   ].sort());
   await page.locator('#btn-map-landmarks').click();
-  assert.equal(await page.locator('#map-landmark-list .map-travel').count(), 9);
+  const landmarks = await page.locator('#map-landmark-list .map-travel')
+    .evaluateAll(buttons => buttons.map(button => button.dataset.travel).sort());
+  assert.deepEqual(landmarks, ['volcano', ...Array.from({length:9}, (_, i) => `world_site_${i}`)].sort());
   await page.locator('#btn-map-activities').click();
   assert.ok(await page.locator('#map-act-list .act-item').count() > 0);
   assert.equal(await page.locator('#map-landmarks').isVisible(), false);
@@ -57,7 +60,7 @@ try {
   await page.getByRole('button', { name: 'Viajar a Forja Sur', exact: true }).click();
   await waitForPlaying();
   assert.ok((await getState()).isFlying);
-  report.checks.atlas = { destinations, landmarks: 9, travel: 'Forja Sur' };
+  report.checks.atlas = { destinations, landmarks, travel: 'Forja Sur' };
 
   await page.keyboard.press('Escape');
   await page.locator('#btn-save').click();

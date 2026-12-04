@@ -35,9 +35,9 @@ export class OpticTrace {
       !terrainDamage.tunnelSection(this.center,this.up,0);
   }
 
-  cast(origin: THREE.Vector3, direction: THREE.Vector3, ignorePeople = false): OpticContact {
+  cast(origin: THREE.Vector3, direction: THREE.Vector3, ignorePeople = false, range = OPTIC_RANGE_M): OpticContact {
     const hit = this.hit;
-    hit.distance = OPTIC_RANGE_M;
+    hit.distance = range;
     hit.id = null;
     hit.tag = undefined;
     hit.surface = null;

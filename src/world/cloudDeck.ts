@@ -22,7 +22,7 @@ export class CloudDeck {
   private shade = 0;
   private readonly lastCamera = new THREE.Vector3(Infinity,0,0);
 
-  constructor() {
+  constructor(detailNoise: THREE.Texture) {
     let seed = 30293;
     const random = () => ((seed = seed*16807 % 2147483647)-1)/2147483646;
     const add = (direction: THREE.Vector3, altitude: number, width: number, height: number) => {
@@ -41,6 +41,11 @@ export class CloudDeck {
       const width=215+random()*265;
       add(dir,165+random()*185,width,width*(.34+random()*.21));
     }
+    // Wind-stretched upper banks travel above the lower cumulus deck.
+    for (let i=0;i<30;i++) {
+      const y=1-2*(i+.5)/30, r=Math.sqrt(1-y*y), a=i*2.399963+.8;
+      add(new THREE.Vector3(r*Math.cos(a),y,r*Math.sin(a)),405+random()*65,410+random()*240,42+random()*34);
+    }
     const plane = new THREE.PlaneGeometry(1,1);
     this.geometry.index=plane.index;
     this.geometry.setAttribute('position',plane.attributes.position);
@@ -53,54 +58,91 @@ export class CloudDeck {
     const atlas=new THREE.TextureLoader().load('./assets/sky/cumulus.webp');
     this.material=new THREE.ShaderMaterial({
       transparent:true, depthWrite:false, side:THREE.DoubleSide, forceSinglePass:true,
-      uniforms:{uAtlas:{value:atlas},uSun:{value:new THREE.Vector3(1,0,0)}},
+      uniforms:{uWeatherTime:{value:0},uRain:{value:0},uOrbitalView:{value:0},uAtlas:{value:atlas},uNoise:{value:detailNoise},uSun:{value:new THREE.Vector3(1,0,0)}},
       vertexShader:`
         attribute vec3 bankCenter; attribute vec4 bankForm;
-        uniform vec3 uSun;
-        varying vec2 vCloudUv; varying vec4 vWeather; varying float vDay;
+        uniform vec3 uSun; uniform float uOrbitalView;
+        varying vec2 vCloudUv; varying vec4 vWeather; varying float vDay,vHigh,vSilver,vPhase,vLayer;
+        varying vec3 vAir; // Aerial perspective, underside and horizontal sun direction.
         void main(){
           vec3 radial=normalize(bankCenter), eye=normalize(cameraPosition-bankCenter);
           vec3 tangent=cross(radial,eye);
           if(dot(tangent,tangent)<.00001) tangent=cross(eye,abs(eye.y)<.8?vec3(0,1,0):vec3(1,0,0));
           vec3 right=normalize(tangent), vertical=normalize(cross(eye,right));
-          float elevation=abs(dot(eye,radial));
+          float viewHeight=dot(eye,radial);
+          float elevation=abs(viewHeight);
           float overhead=smoothstep(.26,.94,elevation);
           vec3 wp=bankCenter+right*position.x*bankForm.x+vertical*position.y*mix(bankForm.y,bankForm.x*.74,overhead);
-          vCloudUv=uv; if(dot(right,uSun)>0.)vCloudUv.x=1.-uv.x;
-          vWeather=vec4(bankForm.z,overhead,dot(uSun,radial),bankForm.w);
-          vDay=smoothstep(-.15,.23,vWeather.z);
+          vHigh=1.-smoothstep(.15,.31,bankForm.y/bankForm.x);
+          vPhase=dot(radial,vec3(27.,49.,16.));
+          vSilver=pow(max(0.,dot(-eye,uSun)),5.);
+          vCloudUv=uv;
+          float distanceToCloud=length(cameraPosition-bankCenter);
+          // In orbit the spherical cloud field takes over. First fade banks whose sightline misses the planet.
+          float along=dot(cameraPosition,eye);
+          float rayHeight=length(cameraPosition-eye*max(0.,along))-${PLANET_RADIUS.toFixed(1)};
+          float againstSpace=smoothstep(-35.,80.,rayHeight);
+          vLayer=(1.-uOrbitalView)*(1.-againstSpace*min(1.,uOrbitalView*3.));
+          vAir=vec3(smoothstep(270.,1550.,distanceToCloud),
+            smoothstep(.04,.82,-viewHeight),dot(right,uSun));
+          // Bank tops retain direct sunlight after sunset on the surface below.
+          float bankAltitude=length(bankCenter)-${PLANET_RADIUS.toFixed(1)};
+          float sunHeight=dot(uSun,radial)+.14*smoothstep(100.,470.,bankAltitude);
+          vWeather=vec4(bankForm.z,overhead,sunHeight,bankForm.w);
+          vDay=smoothstep(-.14,.26,sunHeight);
           gl_Position=projectionMatrix*viewMatrix*vec4(wp,1.);
         }`,
       fragmentShader:`
-        uniform sampler2D uAtlas; varying vec2 vCloudUv; varying vec4 vWeather; varying float vDay;
+        uniform sampler2D uAtlas,uNoise; uniform float uWeatherTime,uRain; varying vec2 vCloudUv; varying vec4 vWeather; varying float vDay,vHigh,vSilver,vPhase,vLayer;
+        varying vec3 vAir;
         void main(){
-          vec2 base=vec2((vWeather.x+clamp(vCloudUv.x,.003,.997))*.25,clamp(vCloudUv.y,.005,.995)*.5);
+          vec2 uv=vCloudUv;
+          float billow=sin(vPhase+uv.y*12.+uWeatherTime*.12)*sin(uv.x*10.-uWeatherTime*.09);
+          uv.x+=.012*billow;
+          uv.y+=.015*sin(uv.x*16.+vPhase+uWeatherTime*.10);
+          float eddy=texture2D(uNoise,uv*vec2(1.7,1.15)+vPhase*.19).r-.5;
+          uv+=vec2(.036,-.052)*eddy;
+          vec2 base=vec2((vWeather.x+clamp(uv.x,.003,.997))*.25,clamp(uv.y,.005,.995)*.5);
           vec4 side=texture2D(uAtlas,base+vec2(0.,.5)), top=texture2D(uAtlas,base);
           float alpha=mix(side.a,top.a,vWeather.y);
           float lighting=mix(side.r*side.a,top.r*top.a,vWeather.y)/max(.001,alpha);
-          float twilight=smoothstep(-.16,.02,vWeather.z)*(1.-smoothstep(.03,.38,vWeather.z));
-          vec3 shadow=mix(vec3(.085,.115,.19),vec3(.47,.56,.68),vDay);
-          vec3 lit=mix(vec3(.32,.38,.50),vec3(.99,.985,.955),vDay);
-          lit=mix(lit,vec3(1.,.72,.49),twilight*.85);
-          vec3 color=mix(shadow,lit,smoothstep(.26,1.,lighting));
+          float twilight=smoothstep(-.20,-.005,vWeather.z)*(1.-smoothstep(.07,.41,vWeather.z));
+          vec3 shadow=mix(vec3(.075,.10,.16),vec3(.40,.53,.69),vDay);
+          shadow=mix(shadow,vec3(.32,.32,.48),twilight*.72);
+          vec3 lit=mix(vec3(.28,.34,.46),vec3(1.,.985,.945),vDay);
+          lit=mix(lit,vec3(1.,.67,.40),twilight*.91);
+          float shading=lighting+.18*vAir.z*(uv.x-.5)-.18*vAir.y*alpha;
+          shading+=eddy*.34*(1.-abs(2.*lighting-1.));
+          vec3 color=mix(shadow,lit,smoothstep(.21,.94,shading));
+          color+=vec3(.40,.33,.22)*vSilver*(1.-alpha)*vDay;
+          vec3 airColor=mix(vec3(.12,.16,.24),vec3(.68,.79,.88),vDay);
+          airColor=mix(airColor,vec3(.83,.62,.57),twilight*.8);
+          color=mix(color,airColor,vAir.x*.61);
+          color=mix(color,mix(vec3(.12,.16,.22),vec3(.43,.49,.55),vDay),uRain*(.50+.28*vAir.y));
+          alpha*=mix(1.,.45+.15*sin(uv.y*31.+uv.x*9.+billow),vHigh);
           vec2 edge=min(vCloudUv,1.-vCloudUv);
           alpha*=smoothstep(.012,.074,min(edge.x,edge.y));
           alpha*=1.-vWeather.w*.68*(1.-smoothstep(.08,.48,length(vCloudUv-.5)));
+          alpha*=vLayer;
           if(alpha<.012)discard;
-          gl_FragColor=vec4(color,alpha*.96);
+          gl_FragColor=vec4(color,alpha*(.96-.20*vAir.x));
         }`
     });
     const mesh=new THREE.Mesh(this.geometry,this.material);
     mesh.frustumCulled=false;
-    mesh.renderOrder=2;
+    mesh.renderOrder=3;
     this.group.name='Cúmulos de la atmósfera';
     this.group.add(mesh);
   }
 
-  update(dt:number,player:THREE.Vector3,camera:THREE.Vector3,sun:THREE.Vector3,speed:number,underwater:boolean) {
-    this.group.visible=!underwater;
+  update(dt:number,player:THREE.Vector3,camera:THREE.Vector3,sun:THREE.Vector3,speed:number,underwater:boolean,rain=0) {
+    const orbit=THREE.MathUtils.smoothstep(camera.length()-PLANET_RADIUS,405,1150);
+    this.group.visible=!underwater && orbit<.999;
     this.windTime+=dt;
-    if (underwater) {
+    this.material.uniforms.uWeatherTime.value=this.windTime;
+    this.material.uniforms.uRain.value=rain;
+    this.material.uniforms.uOrbitalView.value=orbit;
+    if (!this.group.visible) {
       this.visible.length=0;this.sampledDensity=0;this.shade=0;this.timer=0;
       return;
     }
@@ -113,10 +155,12 @@ export class CloudDeck {
     this.playerUp.copy(player).normalize();
     this.visible.length=0;
     this.sampledDensity=0;this.shade=0;
-    const cos=Math.cos(this.windTime*.00027), sin=Math.sin(this.windTime*.00027);
+    const lowWind=this.windTime*.00027, highWind=lowWind*1.9;
+    const lowCos=Math.cos(lowWind),lowSin=Math.sin(lowWind),highCos=Math.cos(highWind),highSin=Math.sin(highWind);
     const sunHeight=sun.dot(this.playerUp);
     for(const bank of this.banks) {
       const d=bank.direction;
+      const cos=bank.altitude>400 ? highCos : lowCos, sin=bank.altitude>400 ? highSin : lowSin;
       bank.center.set(d.x*cos-d.z*sin,d.y,d.x*sin+d.z*cos).multiplyScalar(PLANET_RADIUS+bank.altitude);
       this.ray.subVectors(bank.center,camera);
       bank.distance=this.ray.lengthSq();
@@ -146,7 +190,7 @@ export class CloudDeck {
     const delta=this.drifted.subVectors(point,bank.center);
     const radial=delta.dot(bank.center)/(PLANET_RADIUS+bank.altitude);
     const dist=(delta.lengthSq()-radial*radial)/((bank.width*.39)**2)+radial*radial/((bank.height*.35)**2);
-    return 1-THREE.MathUtils.smoothstep(dist,.12,1);
+    return (1-THREE.MathUtils.smoothstep(dist,.12,1))*(bank.altitude>400?.44:1);
   }
   get density() {return this.sampledDensity;}
   get shadow() {return this.shade;}

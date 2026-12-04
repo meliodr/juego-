@@ -38,8 +38,9 @@ export function shadeApartmentWindows(material: THREE.MeshStandardMaterial, inte
         vec3 tangent=normalize(tu)*detSign, bitangent=normalize(tv)*detSign;
         vec3 wn=normalize(cross(tangent,bitangent));
         float face=abs(dot(wn,look));
-        // The equal-sized virtual rooms extend 1.3 window widths behind the pane.
-        vec3 ray=vec3(-dot(tangent,look),-dot(bitangent,look),-max(.07,face)*.77);
+        // Vary room depth by bay. A neighbouring flat can contain a deeper living room or a shallow landing.
+        float roomDepth=mix(.88,1.7,fract(seed*6.7));
+        vec3 ray=vec3(-dot(tangent,look),-dot(bitangent,look),-max(.07,face)/roomDepth);
         vec3 start=vec3(q,1.);
         vec3 bound=vec3(step(vec2(0.),ray.xy),0.);
         vec3 t=(bound-start)/(sign(ray+1e-7)*max(abs(ray),vec3(.0001)));
@@ -58,6 +59,15 @@ export function shadeApartmentWindows(material: THREE.MeshStandardMaterial, inte
           }
           if(p.x>.76+.16*seed) interior=mix(interior,vec3(.37,.31,.23),.65+.15*sin(p.x*110.));
           if(p.y<.20 && p.x>.22 && p.x<.70) interior=vec3(.13,.105,.072);
+          if(seed<.31) {
+            float shelves=step(.55,p.x)*step(p.y,.68)*step(.145,p.y);
+            interior=mix(interior,vec3(.11,.075,.047),shelves*.75);
+            float books=step(.18,fract(p.x*28.))*step(.14,fract(p.y*6.4));
+            interior+=shelves*books*mix(vec3(.13,.045,.022),vec3(.056,.12,.086),fract(floor(p.x*28.)*.37));
+          } else if(seed>.72) {
+            float lamp=max(0.,1.-length((p.xy-vec2(.26,.50))*vec2(9.,14.)));
+            interior+=vec3(.54,.30,.09)*lamp*(.4+uRoomLight);
+          }
         } else if (t.y<t.x) {
           interior = ray.y<0. ? vec3(.15,.098,.065)*(.8+.17*sin(p.x*26.)) : paint*1.25;
         } else {
@@ -66,7 +76,10 @@ export function shadeApartmentWindows(material: THREE.MeshStandardMaterial, inte
         interior *= .62 + .34*p.z;
         float blind = .97-.40*fract(seed*4.7);
         if(q.y>blind && seed>.39) interior=mix(vec3(.36,.32,.24),vec3(.24,.21,.17),smoothstep(.4,.75,fract(q.y*36.)));
-        float reflection=.22+.54*pow(1.-face,2.);
+        // Condensation and dust gather along the lower seal, where the glass meets the frame.
+        float seal=(1.-smoothstep(.045,.105,q.y))*(.55+.22*sin(q.x*31.+seed*17.));
+        interior=mix(interior,vec3(.44,.47,.43),seal*.23);
+        float reflection=.16+.65*pow(1.-face,3.);
         diffuseColor.rgb=mix(diffuseColor.rgb,interior,(1.-reflection)*roomDetail);
         if(seed>.66) roomGlow=mix(roomGlow,interior*vec3(1.,.76,.48)*uRoomLight,roomDetail);
       }`);

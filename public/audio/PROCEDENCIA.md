@@ -1,18 +1,18 @@
-# Música original para IMPACT BEYOND
+# Música original de IMPACT: BEYOND
 
-| Archivo | Uso previsto | Motivo |
-| --- | --- | --- |
-| `MX_HorizonteLibre.wav` | Vuelo libre y exploración | Pulso indie instrumental, arpegios pulsados y melodía luminosa |
-| `MX_PulsoDeAltura.wav` | Vuelo rápido y momentos de impacto | Bajo electrónico, percusión sincopada y sintetizadores |
+La edición pública incluye dos composiciones instrumentales para la exploración, el vuelo y las escenas del mundo. Todos los instrumentos se sintetizaron localmente mediante osciladores y ruido seudoaleatorio reproducible.
 
-Las dos piezas se compusieron para esta entrega. Todos los instrumentos se sintetizaron localmente con osciladores y ruido seudoaleatorio reproducible. No se incorporaron grabaciones, muestras, letras, melodías ni partes extraídas de canciones de terceros. El render no requiere cuentas, servicios externos ni bibliotecas musicales.
+| Archivo | Composición |
+| --- | --- |
+| [MX_HorizonteLibre.wav](MX_HorizonteLibre.wav) | **Horizonte Libre** combina arpegios y una melodía instrumental para la exploración. |
+| [MX_PulsoDeAltura.wav](MX_PulsoDeAltura.wav) | **Pulso de Altura** combina bajo electrónico, percusión sincopada y sintetizadores para los momentos de mayor intensidad. |
 
-Ambas piezas tienen 16 compases en 4/4 a 108 BPM. Los WAV contienen 1.706.667 cuadros de audio estéreo PCM de 16 bits a 48 kHz. Las colas instrumentales y la reverberación continúan al inicio del archivo para permitir la reproducción en bucle. El primer cuadro marca el primer tiempo del compás uno.
+Ambas piezas tienen 16 compases en 4/4 a 108 BPM. Cada WAV contiene 1.706.667 cuadros de audio estéreo PCM de 16 bits a 48 kHz. Las colas instrumentales y la reverberación continúan al principio del archivo para permitir la reproducción en bucle.
 
-`render_score.mjs` incluye la composición, los instrumentos, la mezcla y la verificación de los archivos. Desde esta carpeta, `node render_score.mjs` vuelve a generar los WAV y `node render_score.mjs --check` comprueba los existentes. `validacion.json` registra los niveles, la unión del bucle y el SHA-256 de cada WAV.
+## Mezcla en el juego
 
-## Mezcla durante el juego
+El reproductor elige una pista según el entorno y la acción. Al acercarte a la radio de una tienda a pie, la música se filtra como si saliera del altavoz y cambia de posición en estéreo al girar. Puedes ajustar el volumen en **Opciones → Volumen de música**. Una compilación local admite pistas adicionales en las escenas que tienen un archivo disponible. [Selección de escenas y mezcla](../../src/audio/worldScore.ts)
 
-La música arranca con *Horizonte Libre*. Tras 0,8 segundos de vuelo a 44 m/s, o a 22 m/s con impulso activo, entra *Pulso de Altura*. La exploración recupera su pista tras 2,6 segundos en tierra o por debajo de 30 m/s fuera del rango de impulso. Las pistas comparten reloj y se funden en poco menos de un pulso a partir del siguiente tiempo musical.
+## Reproducir y verificar los WAV
 
-El impulso refuerza el cuerpo del viento y el freno abre una capa de aire estéreo. La ciudad y el oleaje pierden peso con la altura. Los golpes fuertes bajan momentáneamente la música y el ambiente. La pausa y el atlas silencian el juego y conservan el punto de reproducción.
+Desde esta carpeta, ejecuta `node render_score.mjs --check` para consultar la duración, los niveles, la continuidad del bucle y el SHA-256 de cada archivo. Para volver a sintetizar las composiciones, ejecuta `node render_score.mjs`. [Composición y renderizador](render_score.mjs) · [Mediciones de los archivos originales](validacion.json)

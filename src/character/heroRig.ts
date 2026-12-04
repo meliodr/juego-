@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { bindAerodynamicHeat } from '../graphics/frictionSheath';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { getProceduralTextures } from '../graphics/textures';
 import { CarryContacts, HeroId, HeroMotionState } from '../types';
@@ -130,6 +131,7 @@ export class HeroCharacter {
       this.bodyPivot.remove(this.heroMeshGroup);
     }
     const { group, joints } = this.createHumanoid(id);
+    bindAerodynamicHeat(group);
     this.heroMeshGroup = group;
     this.joints = joints;
     this.bodyPivot.add(group);
@@ -147,6 +149,7 @@ export class HeroCharacter {
     if (this.h01Loading) return this.h01Loading;
     this.h01Loading = import('./h01Presentation').then(({H01Presentation})=>H01Presentation.load()).then(presentation=>{
       // Capture bind orientation while the asset is still in its local coordinate frame.
+      bindAerodynamicHeat(presentation.model);
       presentation.bindDrivers(this.joints);
       this.h01Presentation = presentation;
       this.bodyPivot.add(presentation.model);
@@ -699,6 +702,7 @@ export class HeroCharacter {
     let lHipX = 0, lHipZ = -0.04, lKneeX = 0.06;
     let rHipX = 0, rHipZ = 0.04, rKneeX = 0.06;
     let lAnkle = 0, rAnkle = 0, weightShift = 0;
+    let pelvisYaw = 0;
 
     const t = input.elapsed;
 
@@ -735,7 +739,8 @@ export class HeroCharacter {
         spineX = breath * 0.6 + (0.035 + 0.09 * running) * forward + 0.26 * slope;
         spineZ = 0.10 * turn + 0.045 * lateral;
         chestX = -breath * 0.4 + 0.07 * running * forward + 0.04 * backward;
-        chestY = 0.16 * turn - 0.11 * sway * forward;
+        pelvisYaw = .095 * sway * forward;
+        chestY = 0.16 * turn - 0.21 * sway * forward;
         headX = -0.72 * spineX - 0.58 * targetBodyPitch;
         headY = 0.18 * turn - 0.06 * lateral;
 
@@ -787,7 +792,9 @@ export class HeroCharacter {
         const shoulderRoll = side * (-0.1 - 0.14 * windup + (finisher ? 0.48 : 0.06) * strike);
         const legDrive = (input.isGrounded ? 1 : 0.55) * (0.5 * windup + strike);
 
-        useFootContact = true;
+        useFootContact = input.isGrounded;
+        pelvisYaw = side * (.17 * legDrive - .18 * windup);
+        weightShift = side * (.038 * strike - .025 * windup);
         chestY = side * ((finisher ? 0.52 : 0.29) * strike - 0.15 * windup);
         spineX = (finisher ? 0.19 : 0.11) * strike - 0.08 * windup;
         spineZ = side * (0.07 * windup - (finisher ? 0.15 : 0.025) * strike);
@@ -820,7 +827,9 @@ export class HeroCharacter {
         const guard = Math.max(windup, strike);
         const legDrive = (input.isGrounded ? 1 : 0.55) * (0.62 * windup + strike);
 
-        useFootContact = true;
+        useFootContact = input.isGrounded;
+        pelvisYaw = .21 * windup - .25 * strike;
+        weightShift = .032 * windup - .045 * strike;
         spineX = -0.16 * windup + 0.20 * strike;
         chestY = 0.38 * windup - 0.38 * strike;
         rShX = 0.50 * windup - 1.47 * strike;
@@ -959,21 +968,45 @@ export class HeroCharacter {
 
       case 'caida': {
         const fall = smoothstep(-input.verticalSpeed, 1.5, 39);
+        const balance = Math.sin(t * 3.0) * (.04 + .09 * fall);
         const drift = clamp(input.turnRate * 0.12, -0.22, 0.22);
-        targetBodyPitch = 0.04 + 0.47 * fall;
+        targetBodyPitch = 0.04 + 0.47 * fall + .37 * smoothstep(input.horizontalSpeed, 6, 70);
         targetBodyBank = -drift;
         spineX = 0.08 + 0.12 * fall;
         headX = -0.04 + 0.20 * fall;
-        lHipX = -0.33 + 0.48 * fall;
-        rHipX = 0.03 + 0.31 * fall;
+        lHipX = -0.33 + 0.48 * fall + balance;
+        rHipX = 0.03 + 0.31 * fall - balance;
         lKneeX = 0.47 + 0.28 * fall;
         rKneeX = 0.30 + 0.21 * fall;
         lShX = -0.42 + 0.62 * fall;
         rShX = -0.32 + 0.39 * fall;
-        lShZ = -0.39 - 0.67 * fall - drift;
-        rShZ = 0.39 + 0.67 * fall - drift;
+        lShZ = -0.39 - 0.67 * fall - drift + balance;
+        rShZ = 0.39 + 0.67 * fall - drift + balance;
         lElX = -0.56 + 0.26 * fall;
         rElX = -0.50 + 0.20 * fall;
+        break;
+      }
+
+      case 'natacion': {
+        const pace = smoothstep(input.horizontalSpeed, .25, 3.25);
+        const phase = input.strideCycles * Math.PI * 2;
+        const reach = Math.sin(phase), kick = Math.sin(phase * 2);
+        targetBodyPitch = .24 + 1.1 * pace - .18 * clamp(input.verticalSpeed / 3, -1, 1);
+        // The physics origin is at the feet. Lift the prone swimmer about the hips so their face reaches the surface.
+        targetBodyY = .995 + .23 * pace;
+        chestY = .23 * reach * pace;
+        headX = -.45 * pace;
+        targetBodyBank = .13 * reach * pace;
+        lShX = -.74 - .96 * reach * pace;
+        rShX = -.74 + .96 * reach * pace;
+        lShZ = -.38 - .44 * (.5 + .5 * Math.cos(phase));
+        rShZ = .38 + .44 * (.5 - .5 * Math.cos(phase));
+        lElX = -.44 - .54 * Math.max(0, -reach);
+        rElX = -.44 - .54 * Math.max(0, reach);
+        lHipX = -.13 + .32 * kick;
+        rHipX = -.13 - .32 * kick;
+        lKneeX = .23 + .38 * Math.max(0, -kick);
+        rKneeX = .23 + .38 * Math.max(0, kick);
         break;
       }
 
@@ -1215,6 +1248,7 @@ export class HeroCharacter {
     // Bank about the direction of travel after pitching the body into a prone position.
     this.bodyPivot.rotation.set(this.smoothPitch, 0, this.smoothBank, input.isFlying ? 'ZXY' : 'XYZ');
 
+    easeRot(j.pelvis,0,pelvisYaw,0,torsoRate);
     easeRot(j.spine, spineX, 0, spineZ, torsoRate);
     easeRot(j.chest, chestX, chestY, 0, torsoRate);
     easeRot(j.head, headX, headY, 0);

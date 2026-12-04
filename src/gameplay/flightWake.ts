@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { VfxManager } from '../character/vfx';
 import type { ColliderTag, SurfaceType } from '../types';
 import type { CollisionWorld } from '../world/collision';
+import { getWaterSurfaceRadius } from '../world/hydrology';
 import { getUpAt } from '../world/planet';
 
 const groundTags = new Set<ColliderTag>(['road','building','ship']);
@@ -19,7 +20,8 @@ export class FlightWake {
 
   update(dt: number, position: THREE.Vector3, velocity: THREE.Vector3, flying: boolean, world: CollisionWorld,
     vfx: VfxManager, react: (point: THREE.Vector3, radius: number) => void,
-    strike: (point: THREE.Vector3, speed: number, surface: SurfaceType, height: number) => void): void {
+    strike: (point: THREE.Vector3, speed: number, surface: SurfaceType, height: number) => void,
+    onWater?: (point:THREE.Vector3,heading:THREE.Vector3,strength:number,speed:number)=>void): void {
     this.untilSample -= dt;
     this.untilReaction = Math.max(0,this.untilReaction-dt);
     this.untilImpact = Math.max(0,this.untilImpact-dt);
@@ -30,10 +32,13 @@ export class FlightWake {
     const speed = this.heading.length();
     if (speed < 26) return;
     const ground = world.getSupportBelow(position,this.up,.1,.12,undefined,groundTags);
-    const height = position.length()-ground.radius;
-    const strength = THREE.MathUtils.smoothstep(speed,24,65) * (1-THREE.MathUtils.smoothstep(height,.8,8));
+    const water=ground.surface==='water';
+    const supportRadius=water ? getWaterSurfaceRadius(ground.point) : ground.radius;
+    const height=position.length()-supportRadius;
+    const strength = THREE.MathUtils.smoothstep(speed,24,65) * (1-THREE.MathUtils.smoothstep(height,.8,water?12:8));
     if (height < 0 || strength < .07) return;
     this.heading.divideScalar(speed);
+    if(water){ground.point.setLength(supportRadius);onWater?.(ground.point,this.heading,strength,speed);}
     vfx.emitSurfaceWake(ground.point,this.heading,ground.surface,strength);
     this.lastSurface = ground.surface;
     this.pulses++;

@@ -26,7 +26,7 @@ const cars = new VehicleSystem(scene,physics,vfx,props), people = new NpcSystem(
 const enemies = new EnemySystem(scene,physics,props,vfx);
 buildWorld(regions,physics,props,cars,people,enemies);
 const encounters = new CityColossi(enemies,props), outcome = [];
-assert.deepEqual(encounters.sites.map(s=>s.city).sort(), ['altos_de_lumbre','central','costa_ambar','nova_austral']);
+assert.deepEqual(encounters.sites.map(s=>s.city).sort(), ['altos_de_lumbre','central','costa_ambar','forja_sur','nova_austral','vertice_norte']);
 const nodes = [...cars.roadNodes.values()], scratch = new T.Vector3();
 for (const [index,site] of encounters.sites.entries()) {
   regions.updateStreaming(site.entry,new T.Vector3());
@@ -75,7 +75,7 @@ for (const [index,site] of encounters.sites.entries()) {
   enemies.restoreColossusHealth(unit,220-index*23,30-index*4,22-index*6);
   outcome.push({city:site.city,id:site.id,name:unit.name,maxHp:unit.maxHp,hitParts,rockDistance,trafficGap,lowest,highest});
 }
-assert.equal(new Set(outcome.map(s=>s.id)).size,4);
+assert.equal(new Set(outcome.map(s=>s.id)).size,6);
 const before = encounters.snapshot();
 encounters.suspend('kaiju');
 encounters.suspend('siege_mech','altos_de_lumbre');

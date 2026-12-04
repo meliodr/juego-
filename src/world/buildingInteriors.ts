@@ -2,6 +2,8 @@ import * as T from 'three';
 import type { OBBCollider, RegionId } from '../types';
 import { CollisionWorld } from './collision';
 import type { DestructibleItem } from './destructibles';
+import { furnishShop, shopNames, shopRadioPosition, shopRoomMaterial } from '../graphics/shopRoom';
+import type { FrontageStyle } from '../graphics/frontage';
 
 type Use = 'lobby' | 'office' | 'warehouse';
 type Box = { x: number; y: number; z: number; w: number; h: number; d: number };
@@ -10,6 +12,7 @@ type Room = {
   id: string; region: RegionId; parent: T.Group; origin: T.Vector3; inverse: T.Quaternion;
   x: number; y: number; width: number; depth: number; height: number; use: Use; style: number;
   windows: DestructibleItem[]; mesh?: T.Mesh; boxes?: OBBCollider[]; collidable: boolean;
+  shop?: {style:FrontageStyle;floor:DestructibleItem;ceiling:DestructibleItem;finishes:()=>number;entry:T.Vector3;radio:T.Vector3;finish?:number};
 };
 const cube = new T.BoxGeometry();
 const pot = new T.CylinderGeometry(.52, .40, 1, 10);
@@ -62,7 +65,7 @@ function roomMaterial(): T.MeshStandardMaterial {
   return material;
 }
 
-class Furnishings {
+export class Furnishings {
   private positions: number[] = [];
   private normals: number[] = [];
   private colors: number[] = [];
@@ -264,9 +267,30 @@ export class BuildingInteriors {
   private readonly rooms: Room[] = [];
   private readonly templates = new Map<string, Template>();
   private readonly material = roomMaterial();
+  private readonly shopMaterials=new Map<FrontageStyle,T.MeshStandardMaterial>();
+  private readonly audibleShops=new Set<NonNullable<Room['shop']>>();
   private readonly local = new T.Vector3();
 
   constructor(private readonly collision: CollisionWorld) {}
+
+  addShop(id:string,region:RegionId,parent:T.Group,style:FrontageStyle,width:number,depth:number,
+    layout:number,floor:DestructibleItem,ceiling:DestructibleItem,finishes:()=>number,glass:DestructibleItem[]):void {
+    const entry=new T.Vector3(0,.05,depth/2).applyQuaternion(parent.quaternion).add(parent.position);
+    const radio=shopRadioPosition(width,depth,layout%3).applyQuaternion(parent.quaternion).add(parent.position);
+    this.rooms.push({id,region,parent,origin:parent.position.clone(),inverse:parent.quaternion.clone().invert(),
+      x:0,y:0,width,depth,height:3.38,use:'lobby',style:layout%3,windows:glass,collidable:false,shop:{style,floor,ceiling,finishes,entry,radio}});
+  }
+
+  /** Returned world-space coordinates belong to the shop. Callers can copy them into an audio node. */
+  radioNear(position:T.Vector3):T.Vector3|null {
+    let distanceSq=15*15, nearest:T.Vector3|null=null;
+    for(const shop of this.audibleShops){
+      if(shop.floor.broken)continue;
+      const d=position.distanceToSquared(shop.radio);
+      if(d<=distanceSq){distanceSq=d;nearest=shop.radio;}
+    }
+    return nearest;
+  }
 
   add(id: string, region: RegionId, parent: T.Group, use: Use, x: number, y: number, width: number, depth: number,
     height: number, style: number, windows: DestructibleItem[] = []): void {
@@ -276,7 +300,8 @@ export class BuildingInteriors {
 
   update(player: T.Vector3): void {
     for (const r of this.rooms) {
-      const alive = r.parent.visible && r.parent.position.distanceToSquared(r.origin) < .0001;
+      const loaded=r.parent.visible && r.parent.parent?.visible!==false;
+      const alive = loaded && !r.shop?.floor.broken && r.parent.position.distanceToSquared(r.origin) < .0001;
       let visible = false, solid = false;
       if (alive) {
         this.local.copy(player).sub(r.origin).applyQuaternion(r.inverse);
@@ -287,24 +312,46 @@ export class BuildingInteriors {
         visible = dx < 80 && dz < 80 && dy < 28 &&
           (r.use !== 'office' || (dx < 0 && dz < 0 && dy < .5) || r.windows.some(window => window.broken));
       }
-      if ((visible || solid) && !r.mesh) {
-        const key = [r.use, r.width, r.depth, r.height.toFixed(3), r.style].join('/');
+      if(r.shop) {
+        const nearGlass=loaded && player.distanceToSquared(r.origin)<105**2;
+        for(const pane of r.windows) pane.mesh.visible=nearGlass && !pane.broken;
+      }
+      const nearDetail=r.shop && player.distanceToSquared(r.origin)<((r.shop.finish??0)&16 ? 38 : 32)**2;
+      const finish=r.shop && visible ? (r.shop.ceiling.broken?0:1)+r.shop.finishes()+(nearDetail?16:0) : 0;
+      if ((visible || solid) && (!r.mesh || (r.shop && r.shop.finish!==finish))) {
+        if(r.shop)r.shop.finish=finish;
+        const key = [r.shop?.style??r.use, r.width, r.depth, r.height.toFixed(3), r.style,finish].join('/');
         let template = this.templates.get(key);
         if (!template) {
-          template = furnish(r.use, r.width, r.depth, r.height, r.style);
+          template = r.shop ? furnishShop(new Furnishings(),r.shop.style,r.width,r.depth,r.height,r.style,finish)
+            : furnish(r.use, r.width, r.depth, r.height, r.style);
           this.templates.set(key, template);
         }
-        r.mesh = new T.Mesh(template.geometry, this.material);
-        r.mesh.name = r.id; r.mesh.receiveShadow = true;
-        r.mesh.position.set(r.x, r.y, 0);
-        r.parent.add(r.mesh);
-        r.boxes = template.solids.map((s, i) => CollisionWorld.makeOrientedBox({
+        let material=this.material;
+        if(r.shop){
+          if(!this.shopMaterials.has(r.shop.style))this.shopMaterials.set(r.shop.style,shopRoomMaterial(this.material,r.shop.style));
+          material=this.shopMaterials.get(r.shop.style)!;
+        }
+        if(r.mesh){
+          r.mesh.geometry=template.geometry;
+        } else {
+          r.mesh = new T.Mesh(template.geometry, material);
+          r.mesh.name = r.id; r.mesh.receiveShadow = true;
+          r.mesh.position.set(r.x, r.y, 0);
+          r.parent.add(r.mesh);
+        }
+        r.boxes ??= template.solids.map((s, i) => CollisionWorld.makeOrientedBox({
           id: `${r.id}_${i}`, center: new T.Vector3(s.x + r.x, s.y + r.y, s.z).applyQuaternion(r.parent.quaternion).add(r.origin),
           quat: r.parent.quaternion, hx: s.w / 2, hy: s.h / 2, hz: s.d / 2, isSolid: true, isClimbableRoof: true,
           surface: 'wood', tag: 'building', regionId: r.region,
         }));
       }
-      if (r.mesh) r.mesh.visible = visible;
+      if (r.mesh) {
+        if(r.shop){
+          if(visible)this.audibleShops.add(r.shop);else this.audibleShops.delete(r.shop);
+        }
+        r.mesh.visible = visible;
+      }
       if (solid === r.collidable) continue;
       for (const box of r.boxes!) {
         if (solid) this.collision.addOBB(box);
@@ -316,6 +363,8 @@ export class BuildingInteriors {
 
   snapshot() {
     return { total: this.rooms.length, templates: this.templates.size, visible: this.rooms.filter(r => r.mesh?.visible).map(r => r.id),
-      colliders: this.rooms.reduce((n, r) => n + (r.collidable ? r.boxes!.length : 0), 0) };
+      colliders: this.rooms.reduce((n, r) => n + (r.collidable ? r.boxes!.length : 0), 0),
+      comercios:this.rooms.filter(r=>r.shop).map(r=>({id:r.id,nombre:shopNames[r.shop!.style],region:r.region,entry:r.shop!.entry.toArray(),
+        normal:new T.Vector3(0,0,1).applyQuaternion(r.parent.quaternion).toArray(),visible:r.mesh?.visible??false,colliders:r.collidable?r.boxes?.length:0})) };
   }
 }

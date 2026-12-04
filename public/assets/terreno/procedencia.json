@@ -1,5 +1,18 @@
 {
   "origen": "Mapa de datos del terreno de IMPACT: BEYOND",
+  "sustratos.webp": {
+    "origen": "Muestrario original generado con ImageGen de OpenAI para el proyecto. Cuatro superficies sin aportaciones de terceros.",
+    "original": "arte/mundo-vivo/suelo.png",
+    "instrucciones": "arte/mundo-vivo/prompts-materiales.json",
+    "cuadrantes": ["pradera", "mantillo", "grava", "arena"],
+    "resolucion": [1024, 1024]
+  },
+  "hojarasca.webp": {
+    "origen": "Muestra de suelo forestal generada con ImageGen de OpenAI para IMPACT: BEYOND; sin imágenes de terceros.",
+    "original": "arte/referencias-mundo/07-hojarasca.png",
+    "preparacion": "scripts/preparar-revestimientos.py",
+    "resolucion": [512, 512]
+  },
   "canales": {
     "R": "Briznas de pradera originales generadas para el juego.",
     "G": "Luminancia del material escaneado Coast Sand 01, ajustada para el relieve de orilla.",

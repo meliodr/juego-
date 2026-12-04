@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { OBBCollider, RegionId, SurfaceType } from '../types';
 import { makeFacade } from '../graphics/cityFacade';
+import { architecturalSurface, scaleCladdingUVs } from '../graphics/architecturalSurfaces';
 import { getProceduralTextures } from '../graphics/textures';
 import { CollisionWorld } from './collision';
 import type { DestructibleSystem } from './destructibles';
-import { PLANET_RADIUS, getPlanetElevation, placeOnSphere } from './planet';
+import { PLANET_RADIUS, getPlanetElevation, footprintGround, placeOnSphere } from './planet';
 import type { RegionManager } from './regionManager';
 import type { BuildingInteriors } from './buildingInteriors';
 
@@ -24,7 +25,7 @@ type CityDistrict = {
 
 const towers: Tower[] = [
   { id: 'cobalto', name: 'Mirador de Cobalto', x: -49, z: -146, height: 168,
-    tiers: [[38, 32, 12], [30, 26, 105], [22, 20, 37, -3], [14, 14, 14, -4]], cladding: 0 },
+    tiers: [[38, 32, 12], [25, 26, 105, -4.4], [21, 21, 37, .5], [12, 14, 14, 4.2]], cladding: 0 },
   { id: 'prisma', name: 'Prisma del Mercado', x: 49, z: -146, height: 145,
     tiers: [[37, 28, 10], [27, 22, 114, 3], [19, 16, 21, 5]], cladding: 1 },
   { id: 'darsena', name: 'Torre Dársena', x: -99, z: -83, height: 128,
@@ -134,25 +135,9 @@ function localToWorld(lot: Lot, x: number, y: number, z: number): THREE.Vector3 
   return new THREE.Vector3(x, y, z).applyQuaternion(lot.rotation).add(lot.position);
 }
 
-/** Height of the sampled terrain relative to the tangent plane at a lot. */
-function terrainLimits(lot: Lot, width: number, depth: number): [number, number] {
-  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(lot.rotation);
-  let low = Infinity, high = -Infinity;
-  const stepsX = Math.max(1, Math.ceil(width / 1.5)), stepsZ = Math.max(1, Math.ceil(depth / 1.5));
-  for (let ix = 0; ix <= stepsX; ix++) for (let iz = 0; iz <= stepsZ; iz++) {
-    const point = localToWorld(lot, (ix / stepsX - .5) * width, 0, (iz / stepsZ - .5) * depth);
-    const dir = point.clone().normalize();
-    const height = dir.multiplyScalar(PLANET_RADIUS + getPlanetElevation(dir)).sub(point).dot(up);
-    low = Math.min(low, height);
-    high = Math.max(high, height);
-  }
-  return [low, high];
-}
-
 export function buildCityDistricts(regions: RegionManager, destructibles: DestructibleSystem, interiors?: BuildingInteriors): CityDistrictReport[] {
   const materials = getProceduralTextures();
-  const concrete = new THREE.MeshStandardMaterial({ color: 0xc4c4c1, map: materials.concreteWarm,
-    bumpMap: materials.concreteBump, bumpScale: .04, roughness: .91 });
+  const concrete = architecturalSurface('concrete');
   const pavers = new THREE.MeshStandardMaterial({ color: 0xc7c0af, map: materials.asphaltSidewalk, roughness: .91 });
   const pavedLine = shade(0xe7be75);
   const roof = shade(0x596d72);
@@ -160,14 +145,18 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
   const darkMetal = shade(0x353e45, .57, .43);
   const steel = shade(0x697980, .49, .43);
   const ochre = shade(0xb97e45, .66, .29);
-  const kiln = shade(0x954635);
+  const decoStone = architecturalSurface('travertine');
+  const agedCopper = architecturalSurface('copper');
+  const silverFin = shade(0xbfc8bd, .43, .48);
+  const kiln = architecturalSurface('terracotta');
   const shutter = new THREE.MeshStandardMaterial({ color: 0x5d7980, map: materials.containerCorrugated, roughness: .56, metalness: .43 });
   const loadingPanel = new THREE.MeshStandardMaterial({ color: 0xab8047, map: materials.containerCorrugated, roughness: .70, metalness: .31 });
   const plaster = [shade(0xd9bd90), shade(0x95b0aa), shade(0xc68467), shade(0xe7d4b3)];
-  const pottery = shade(0x984f41);
+  const pottery = architecturalSurface('terracotta');
   const awning = [shade(0xa7483a), shade(0xcd994e), shade(0x456f68)];
-  const facades = [makeFacade('#536975', '#85b5cd', '#344854', 0),
-    makeFacade('#9b7860', '#d3af90', '#594b42', 5), makeFacade('#a29e8d', '#a9c5bd', '#555c56', 2)];
+  const facades = [makeFacade('#385e69', '#74aeb8', '#314b51', 0, 'copper'),
+    makeFacade('#b89c79', '#a9bec0', '#665346', 5, 'travertine'),
+    makeFacade('#a29e8d', '#a9c5bd', '#555c56', 2, 'concrete')];
   // The +Z face of each instanced curtain bay faces its room. Preserve its frames
   // while opening the clear area onto the actual city outside.
   for (const facade of facades) {
@@ -240,6 +229,7 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
       const geometry = options.shape === 'cylinder'
         ? new THREE.CylinderGeometry(options.cylinderTop ?? width / 2, width / 2, height, 24)
         : new THREE.BoxGeometry(width, height, depth);
+      scaleCladdingUVs(geometry, material, width, height, depth);
       addAt(geometry, material, lot, x, bottom + height / 2, z, 0, options.structure);
       const colliderId = id ? `v50_${regionId}_${id}` : '';
       const addCollider = (name: string, center: THREE.Vector3, hx: number, hz: number) => {
@@ -269,7 +259,7 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
     function founded(lot: Lot, id: string, width: number, depth: number, material = concrete): void {
       // The plinth projects past the walls so its exposed faces never overlap the facade plane.
       const curb = .26;
-      const [low] = terrainLimits(lot, width + curb, depth + curb);
+      const [low] = footprintGround(lot.position,lot.rotation, width + curb, depth + curb);
       const bottom = Math.min(-.5, low - .45);
       part(lot, id, 0, bottom, 0, width + curb, FOUNDATION_TOP - bottom, depth + curb, material);
     }
@@ -299,7 +289,9 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
       const span = b.clone().sub(a), length = span.length();
       const pivot = a.clone().lerp(b,.5);
       const axis = new THREE.Quaternion().setFromUnitVectors(UP,span.normalize());
-      const beam = new THREE.BoxGeometry(width,length,depth).applyQuaternion(axis).translate(pivot.x,pivot.y,pivot.z);
+      const beam = new THREE.BoxGeometry(width,length,depth);
+      scaleCladdingUVs(beam, material, width, length, depth);
+      beam.applyQuaternion(axis).translate(pivot.x,pivot.y,pivot.z);
       enqueue(structure.batches,material,beam);
       const id = `v50_${regionId}_${structure.id}_${name}`;
       structure.colliders.push(CollisionWorld.makeOrientedBox({id,
@@ -313,7 +305,7 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
       const step = length / count;
       for (let i = 0; i < count; i++) {
         const lot = lotAt(region, x + (i - (count - 1) / 2) * step, z);
-        const [low, high] = terrainLimits(lot, step + .05, width);
+        const [low, high] = footprintGround(lot.position,lot.rotation, step + .05, width);
         const top = high + .028;
         const floor = part(lot, `${id}_${i}`, 0, low - .10, 0, step + .05, top - low + .10, width, pavers,
           { surface: 'asphalt' });
@@ -470,8 +462,11 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
         // A low sill and real mullions frame the furnished lobby behind each breakable pane.
         const paneHeight = Math.min(height - .56, 5.4);
         const sill = .43, lower = -height / 2;
-        const beam = (x: number, y: number, w: number, h: number) =>
-          new THREE.BoxGeometry(w, h, thickness).translate(x, y, 0);
+        const beam = (x: number, y: number, w: number, h: number) => {
+          const geometry = new THREE.BoxGeometry(w, h, thickness);
+          scaleCladdingUVs(geometry, members, w, h, thickness);
+          return geometry.translate(x, y, 0);
+        };
         const crown = height - paneHeight - sill;
         const pieces = [beam(0, lower + sill / 2, span, sill),
           beam(0, height / 2 - crown / 2, span, crown)];
@@ -536,6 +531,8 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
         if (tower.entryYaw !== undefined) {
           lot.rotation.multiply(new THREE.Quaternion().setFromAxisAngle(UP, tower.entryYaw));
         }
+        const [,high]=footprintGround(lot.position,lot.rotation,first[0]+.26,first[1]+.26);
+        lot.position.addScaledVector(lot.position.clone().normalize(),Math.max(0,high+.09-FOUNDATION_TOP));
         const structure = startStructure(tower, lot, approach ? 52 : 51);
         // The upper curtain walls share one instanced draw per tower.
         report.drawCalls++;
@@ -547,10 +544,52 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
         part(lot, `${tower.id}_tier_0`, 0, first[2] - .42, 0, first[0], .42, first[1], concrete, { structure });
         if (tower.id === 'cobalto') panel(lot, 0, 5.34, first[1] / 2 + .052, 13, 1.62, 0, signs, 1, 1, 0, structure);
 
+        if (tower.id === 'cobalto') {
+          // A narrower office bar rises beside the main shaft, sharing its podium and leaving two usable terraces.
+          towerTier(lot, structure, 'cobalto_ala_este', face, 13.2, first[2], 10.2, 71, 19, 0, 1);
+          towerTier(lot, structure, 'cobalto_ala_alta', face, 11.6, first[2]+71, 6.8, 19, 14, 0, 2);
+        }
+        if (tower.id === 'prisma') {
+          // A terraced limestone shoulder carries the copper ribs up the side of the taller office shaft.
+          towerTier(lot, structure, 'prisma_galeria', face, -14.2, first[2], 7.5, 63, 25, 1, 1);
+          towerTier(lot, structure, 'prisma_galeria_alta', face, -12.7, first[2]+63, 4.3, 25, 17, 1, 2);
+          for (const side of [-1, 1]) {
+            for (let bay = 0; bay < 4; bay++) {
+              const px = -9.6 + bay * 8.4;
+              const end = 113 - Math.abs(bay - 2) * 11;
+              part(lot, `prisma_contrafuerte_${side}_${bay}`, px, first[2], side * 11.52,
+                1.65, end, 1.24, decoStone, { structure });
+              part(lot, `prisma_nervio_${side}_${bay}`, px, first[2], side * 12.20,
+                .52, end - 1.6, .26, agedCopper, { structure, surface: 'metal' });
+            }
+          }
+          // Open gallery on the front plinth: its columns leave the glazed entrance reachable from the sidewalk.
+          const [galleryGround] = footprintGround(lot.position,lot.rotation, 33.2, 34.4);
+          const galleryBase = Math.min(-.35, galleryGround - .25);
+          part(lot, 'prisma_galeria_acceso', 0, galleryBase, 15.32, 33.2,
+            FOUNDATION_TOP-galleryBase, 3.45, decoStone);
+          for (const cx of [-15, -6.3, 6.3, 15]) {
+            part(lot, `prisma_columna_${cx}`, cx, FOUNDATION_TOP, 16.35, .85,
+              4.66, .85, decoStone, { structure });
+          }
+          part(lot, 'prisma_marquesina', 0, FOUNDATION_TOP+4.66, 15.28,
+            32.8, .58, 3.30, agedCopper, { structure, surface: 'metal' });
+        }
+
         let base = first[2];
         for (let i = 1; i < tower.tiers.length; i++) {
           const [w, d, h, x = 0] = tower.tiers[i];
           const body = towerTier(lot, structure, `${tower.id}_tier_${i}`, face, x, base, w, h, d, tower.cladding, i);
+          if (tower.id==='cobalto') {
+            // A pale folded edge picks out each offset volume against the darker curtain wall.
+            const edge = x + (i % 2 ? -1 : 1) * (w/2 - .52);
+            for (const side of [-1,1]) {
+              part(lot,`cobalto_aleta_${i}_${side}`,edge,base,side*(d/2+.35),
+                .47,h,.88,silverFin,{structure,surface:'metal'});
+              part(lot,`cobalto_aleta_borde_${i}_${side}`,edge+(i%2 ? .60 : -.60),base,
+                side*(d/2+.17),.23,h,.46,steel,{structure,surface:'metal'});
+            }
+          }
           base += h;
           if (i === tower.tiers.length - 1) {
             if (tower.id === 'cobalto' || tower.id === 'darsena') paintedRoof(lot, x, base, 0, structure);
@@ -569,13 +608,14 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
                 }
               }
             } else if(tower.id==='prisma') {
-              // A sloping brass screen runs along the rear edge of its roof terrace.
-              const run=w/2-.6, cz=-d/2+1.3;
-              for(let j=0;j<7;j++) {
-                const f=j/6;
-                part(lot,`prisma_lama_${j}`,x+THREE.MathUtils.lerp(-run,run,f),base,cz,.34,3+f*9.5,2.1,ochre,{structure});
+              const edge = -d/2 + 1.5;
+              const ridge = new THREE.Vector3(x + 2.7, base + 28.5, edge);
+              for (const [corner, px] of [x - w/2 + 1.1, x + w/2 - 1.2].entries()) {
+                part(lot, `prisma_remate_${corner}`, px, base, edge, 2.1, 4.1, 2.65, decoStone, { structure });
+                crownBeam(lot, structure, `radio_${corner}`, new THREE.Vector3(px,base+4.1,edge), ridge, .74,.86,agedCopper);
               }
-              crownBeam(lot,structure,'corona',new THREE.Vector3(x-run,base+3,cz),new THREE.Vector3(x+run,base+12.5,cz),.53,2.5,ochre);
+              crownBeam(lot, structure, 'contraflecha', new THREE.Vector3(x + 2.7,base,edge+4.7), ridge, .61,.74,agedCopper);
+              crownBeam(lot, structure, 'asta', new THREE.Vector3(ridge.x,base,edge), ridge, .70,.76,agedCopper);
             }
             if (tower.id==='cobalto' || tower.id==='lucerna') {
               const px=x-w/2+2.1, pz=d/2-2.1;

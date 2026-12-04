@@ -3,7 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CollisionWorld } from './collision';
 import { placeOnSphere } from './planet';
 import type { RegionManager } from './regionManager';
-import { makeHighwayCollider } from './roads';
+import { clearTerrainUnderPaving, makeHighwayCollider } from './roads';
 import type { HighwayProfile } from './roads';
 import type { DestructibleSystem } from './destructibles';
 import { addOliveTree } from '../graphics/avenueTrees';
@@ -99,6 +99,10 @@ export function buildUrbanPlaces(id: PlaceCity, regions: RegionManager, signs: T
     const nx=Math.ceil((x1-x0)/12), nz=Math.ceil((z1-z0)/12), tone=new THREE.Color(tones[id]);
     const vertices=Array.from({length:nx+1},(_,x)=>Array.from({length:nz+1},(_,z)=>
       ground(x0+x*(x1-x0)/nx,z0+z*(z1-z0)/nz)));
+    // The outer hillside plazas span ridges between grid vertices. Enforce clearance
+    // on their triangle interiors, retaining the IDs and the shared edges of neighboring cells.
+    if(id==='altos_de_lumbre')for(let x=0;x<nx;x++)for(let z=0;z<nz;z++)
+      clearTerrainUnderPaving(vertices[x][z],vertices[x+1][z],vertices[x][z+1],vertices[x+1][z+1]);
     for(let x=0;x<nx;x++) {
       const profile:HighwayProfile={id:id+'_plaza_'+seq++,from:id,to:id,stations:[]};
       for(let z=0;z<=nz;z++) {

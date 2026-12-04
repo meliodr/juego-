@@ -2,18 +2,21 @@ import * as THREE from 'three';
 import { CollisionWorld } from '../world/collision';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { GameSettings } from '../types';
-import { getUpAt, parallelTransportForward } from '../world/planet';
+import { getWaterDepth, getWaterSurfaceRadius } from '../world/hydrology';
+import { getUpAt, parallelTransportForward, PLANET_RADIUS } from '../world/planet';
 
 export interface CameraRigInput {
   lockTarget?: THREE.Vector3 | null;
   heroPos: THREE.Vector3;
   heroVel: THREE.Vector3;
   isFlying: boolean;
+  isSwimming?:boolean;
   flightZone: 'flotacion' | 'urbano' | 'viaje';
   isAiming: boolean;
   isInCombat: boolean;
   isHoldingProp: boolean;
   heldHalfHeight: number;
+  carriedColossusHeight?: number;
   heldColliderId?: string | null;
   speedNorm: number; // 0..1
   fovBoost: number;
@@ -27,10 +30,13 @@ export class CameraRig {
   public readonly camForward = new THREE.Vector3(0, 1, 0); // tangent North (-Z in Central)
   public readonly camRight = new THREE.Vector3(1, 0, 0);
   public pitch = -0.14;
+  private minPitch=-1.22;
   public lastCollDist = GAMEPLAY_CONFIG.camera.runDist;
   public lastDesiredDist = GAMEPLAY_CONFIG.camera.runDist;
   public isObstructed = false;
   public lensStrength = 0;
+  public closeView = false;
+  private carryFramingHeight = 0;
 
   private currentLookAt = new THREE.Vector3();
   private currentPos = new THREE.Vector3();
@@ -68,6 +74,7 @@ export class CameraRig {
 
   /** Resets camera cleanly behind `heroPos` looking toward tangent `fwdVec` */
   public resetBehind(heroPos: THREE.Vector3, fwdVec: THREE.Vector3): void {
+    this.carryFramingHeight = 0;
     const camCfg = GAMEPLAY_CONFIG.camera;
     getUpAt(heroPos, this.camUp);
     this.camForward.copy(fwdVec);
@@ -81,6 +88,7 @@ export class CameraRig {
     this.prevForwardSnap.copy(this.camForward);
 
     this.boomSide = 0;
+    this.closeView = false;
     this.lensStrength = 0;
     this.pitch = -0.14;
     this.smoothCamYawRate = 0;
@@ -115,12 +123,27 @@ export class CameraRig {
     this.camForward.addScaledVector(this.camUp, -this.camForward.dot(this.camUp)).normalize();
     this.camRight.crossVectors(this.camForward, this.camUp).normalize();
     const signY = settings.invertY ? -1 : 1;
-    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * sens * signY, -1.22, 1.12);
+    this.pitch = THREE.MathUtils.clamp(this.pitch - dy * sens * signY, this.minPitch, 1.12);
   }
 
   public addShake(amount: number, settings: GameSettings): void {
     const mult = settings.reduceCameraShake ? 0.1 : 0.42;
     this.shakeIntensity = Math.min(0.6, Math.max(this.shakeIntensity, amount * mult));
+  }
+
+  /** Follow a fraction of the visible target's movement without centering a stationary target. */
+  public followTargetMotion(previous: THREE.Vector3, current: THREE.Vector3, dt: number): void {
+    if (previous.distanceToSquared(current) < 1e-8) return;
+    const a=this._offset.subVectors(previous,this.camera.position).normalize();
+    const b=this._lookDir.subVectors(current,this.camera.position).normalize();
+    const pitchDelta=Math.asin(THREE.MathUtils.clamp(b.dot(this.camUp),-1,1))
+      - Math.asin(THREE.MathUtils.clamp(a.dot(this.camUp),-1,1));
+    a.projectOnPlane(this.camUp).normalize();b.projectOnPlane(this.camUp).normalize();
+    const yawDelta=Math.atan2(this._camFrameUp.crossVectors(a,b).dot(this.camUp),a.dot(b));
+    const step=THREE.MathUtils.degToRad(12)*dt;
+    this.camForward.applyAxisAngle(this.camUp,THREE.MathUtils.clamp(yawDelta*.42,-step,step));
+    this.camRight.crossVectors(this.camForward,this.camUp).normalize();
+    this.pitch=THREE.MathUtils.clamp(this.pitch+THREE.MathUtils.clamp(pitchDelta*.42,-step,step),this.minPitch,1.12);
   }
 
   public getFlatForward(out = new THREE.Vector3()): THREE.Vector3 {
@@ -171,6 +194,11 @@ export class CameraRig {
       settings,
     } = input;
 
+    const altitude=heroPos.length()-PLANET_RADIUS;
+    const orbitalHeight=THREE.MathUtils.smoothstep(altitude,520,1250);
+    this.minPitch=-1.22-.34*orbitalHeight;
+    this.pitch=Math.max(this.minPitch,this.pitch);
+
     // 0. Parallel-transport camera heading onto local spherical surface normal (zero polar singularity!)
     getUpAt(heroPos, this._newUp);
     parallelTransportForward(this.camUp, this._newUp, this.camForward);
@@ -182,8 +210,9 @@ export class CameraRig {
     const onFoot = !isFlying && !isAiming && !isHoldingProp && !isInCombat && !input.lockTarget;
     const streetOffset = onFoot ? c.groundShoulderX : 0;
     const freeFlight = isFlying && !isHoldingProp && !isAiming && !input.lockTarget;
+    const nadir=freeFlight?orbitalHeight*THREE.MathUtils.smoothstep(-Math.sin(this.pitch),.83,.995):0;
     const cruising = freeFlight ? THREE.MathUtils.smoothstep(heroVel.length(), 6, 42) : 0;
-    const boomTarget = input.lockTarget ? 1.65 : freeFlight ? .50 + 1.65 * cruising : streetOffset;
+    const boomTarget = input.lockTarget ? 1.65 : isAiming ? c.aimShoulderX : freeFlight ? .50 + 1.65 * cruising : streetOffset;
     this.boomSide = THREE.MathUtils.lerp(this.boomSide, boomTarget, 1 - Math.exp(-8 * dt));
     if (input.lockTarget) {
       const toTarget = this._lookDir.subVectors(input.lockTarget, heroPos).addScaledVector(this.camUp,-1.5);
@@ -233,6 +262,7 @@ export class CameraRig {
     if (input.lockTarget) targetDist = Math.max(c.combatDist, Math.min(12, 6 + heroPos.distanceTo(input.lockTarget) * 0.12));
     if (isHoldingProp) {
       targetDist += c.carryDistBonus + Math.min(0.6, heldHalfHeight * 0.4);
+      targetDist += (input.carriedColossusHeight ?? 0) * .92;
     }
 
     const distAlpha = 1 - Math.exp(-6.5 * dt);
@@ -240,7 +270,8 @@ export class CameraRig {
     this.lastDesiredDist = this.smoothDesiredDist;
 
     // 2. FOV expansion gated by settings.speedEffects
-    const baseFov = onFoot ? c.groundFovDeg : c.baseFovDeg;
+    const globeFraming=11*nadir*THREE.MathUtils.smoothstep(altitude,1450,2080);
+    const baseFov = onFoot ? c.groundFovDeg : c.baseFovDeg+globeFraming;
     const targetFov = isAiming
       ? c.aimFovDeg
       : settings.speedEffects
@@ -268,13 +299,26 @@ export class CameraRig {
     this.smoothLead.lerp(this._desiredLead, 1 - Math.exp(-7.2 * dt));
 
     // 4. Radial pivot & 5-ray bundle anti-clipping
-    const carryLift = isHoldingProp ? c.carryPivotYBonus : 0;
-    const basePivotH = (isFlying ? 1.48 : 1.58) + carryLift;
+    this.carryFramingHeight = THREE.MathUtils.lerp(this.carryFramingHeight,
+      (input.carriedColossusHeight ?? 0) * .44, 1 - Math.exp(-6.5 * dt));
+    const carryLift = (isHoldingProp ? c.carryPivotYBonus : 0) + this.carryFramingHeight;
+    const basePivotH = (input.isSwimming ? 1.12 : isFlying ? 1.48 : 1.58) + carryLift;
     this._pivot.copy(heroPos).addScaledVector(this.camUp, basePivotH);
 
     this.computeOffsetInto(this.smoothDesiredDist, this._offset);
     this._offset.addScaledVector(this.camUp, .85 * cruising);
     this._idealPos.copy(this._pivot).add(this._offset);
+    if(input.isSwimming) {
+      const feetDepth=getWaterDepth(heroPos);
+      const sea=getWaterSurfaceRadius(this._idealPos);
+      // Keep the lens above a surface stroke. During a dive the boom follows the
+      // shoulders underwater before sweeping for walls, so quays and roofs still stop it.
+      const idealHeight=this._idealPos.length()-sea;
+      const surfaceShot=Math.max(.94,idealHeight);
+      const diveShot=Math.min(-.64,idealHeight);
+      const height=THREE.MathUtils.lerp(surfaceShot,diveShot,THREE.MathUtils.smoothstep(feetDepth,1.65,2.5));
+      this._idealPos.addScaledVector(this.camUp,height-idealHeight);
+    }
 
     const safeT = collision.raycastCamera(
       this._pivot,
@@ -299,8 +343,18 @@ export class CameraRig {
     }
     this.lastCollDist = this.smoothCollDist;
 
-    this._lookTarget.copy(this._pivot).add(this.smoothLead);
+    const space = THREE.MathUtils.smoothstep(this.smoothCollDist,.7,2.6);
+    this._lookTarget.copy(this._pivot).addScaledVector(this.smoothLead,space)
+      .addScaledVector(this._lookDir, (1-space)*3.2);
+    this.lensStrength *= space;
     this._safePos.lerpVectors(this._pivot, this._idealPos, Math.min(safeT, this.smoothCollDist / this.smoothDesiredDist));
+    if(nadir>0) {
+      // Looking straight down in orbit should keep the globe centred and north steady around the viewing axis.
+      this._cameraCandidate.copy(this._safePos).addScaledVector(this._lookDir,5);
+      this._lookTarget.lerp(this._cameraCandidate,nadir);
+    }
+    if (isAiming && !input.lockTarget)
+      this._lookTarget.copy(this._safePos).addScaledVector(this._lookDir,4);
 
     if (!this.initialized) {
       this.currentPos.copy(this._safePos);
@@ -334,7 +388,7 @@ export class CameraRig {
         .addScaledVector(this.camUp, Math.cos(this.shakeTime * 1.4) * mag);
     }
 
-    this.camera.up.copy(this.camUp);
+    this.camera.up.copy(this.camUp).lerp(this._camFrameUp,nadir).normalize();
     // Smoothing and shake can move the camera off the tested arm, especially on fast corners.
     this._cameraCandidate.copy(this.currentPos).add(this._shakeOffset);
     const finalSafeT = collision.raycastCamera(
@@ -342,6 +396,15 @@ export class CameraRig {
       c.feelerHalfW, c.feelerHalfH, c.minSafeDistM, input.heldColliderId
     );
     this.camera.position.lerpVectors(this._pivot, this._cameraCandidate, finalSafeT);
+    const headDistance = this.camera.position.distanceTo(this._pivot);
+    this.closeView = headDistance < (this.closeView ? .83 : .60);
+    // Switch to looking along the player's input before the boom reaches their head.
+    if (headDistance < 1.2) {
+      this._lookTarget.copy(this.camera.position).addScaledVector(this._lookDir,3);
+      this.currentLookAt.lerp(this._lookTarget,1-THREE.MathUtils.smoothstep(headDistance,.35,1.2));
+    }
+    const near = headDistance < 1.8 ? .055 : .25;
+    if (this.camera.near !== near) { this.camera.near=near; this.camera.updateProjectionMatrix(); }
     this.camera.lookAt(this.currentLookAt);
 
     // 6. Horizon roll from local angular change around camUp
@@ -368,7 +431,7 @@ export class CameraRig {
       bankDeg: +THREE.MathUtils.radToDeg(this.smoothRoll).toFixed(2),
       collDist: +this.lastCollDist.toFixed(3),
       desiredDist: +this.lastDesiredDist.toFixed(3),
-      clippedWall: this.isObstructed,
+      clippedWall: this.isObstructed, closeView: this.closeView, near: this.camera.near,
     };
   }
 }

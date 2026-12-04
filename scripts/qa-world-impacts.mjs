@@ -90,8 +90,8 @@ try {
 
   report.crater = await page.evaluate(() => {
     const q = window.__IMPACT_DEMO__;
-    q.teleportToLatLon(14.5, -43, 56, true);
-    const before = q.getTerrainElevationForQa(14.5, -43);
+    q.teleportToLatLon(25, -49, 56, true);
+    const before = q.getTerrainElevationForQa(25, -49);
     q.pressActionForQa('impactSlam', true);
     q.pressActionForQa('impactSlam', false);
     for (let i = 0; i < 260 && !q.getTerrainDamageForQa().craters.length; i++) q.stepDeterministicForQa(1);
@@ -119,7 +119,7 @@ try {
     const loaded = q.loadSavedGame();
     const restored = q.getTerrainDamageForQa();
     q.restoreAllWorld();
-    return { saved, cleared, loaded, restored, elevation: q.getTerrainElevationForQa(14.5, -43) };
+    return { saved, cleared, loaded, restored, elevation: q.getTerrainElevationForQa(25, -49) };
   });
   assert(report.afterRestore.saved && report.afterRestore.loaded);
   assert.equal(report.afterRestore.cleared.craters.length, 0);

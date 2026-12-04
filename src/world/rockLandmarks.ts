@@ -1,3 +1,4 @@
+import { geologyTexture } from '../graphics/geology';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { DestructibleItem, DestructibleSystem } from './destructibles';
@@ -16,38 +17,9 @@ export function getNearbyRockLandmark(position: THREE.Vector3): string | undefin
   for (const [id,center] of locations) if(center.distanceToSquared(position)<38**2) return ROCK_LANDMARKS[id].name;
 }
 
-function stoneSurface() {
-  // Periodic mineral grain in metres. The same small texture colours the stone and catches grazing light.
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 256;
-  const ctx = canvas.getContext('2d')!;
-  const pixels = ctx.createImageData(256, 256);
-  let seed = 7941;
-  const noise = () => ((seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296);
-  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
-    const i = (y * 256 + x) * 4;
-    const grain = 207 + 33 * noise() + 8 * Math.cos((x + y) * Math.PI / 32) * Math.sin(y * Math.PI / 16);
-    pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = grain;
-    pixels.data[i + 3] = 255;
-  }
-  ctx.putImageData(pixels, 0, 0);
-  // Shallow mineral pockets and joint lines break up the broad faces at walking distance.
-  for (let i=0;i<240;i++) {
-    const x=noise()*256,y=noise()*256, radius=1+noise()*15;
-    const speck=ctx.createRadialGradient(x,y,0,x,y,radius);
-    speck.addColorStop(0,'rgba(65,56,53,.13)');speck.addColorStop(1,'rgba(65,56,53,0)');
-    ctx.fillStyle=speck;ctx.fillRect(x-radius,y-radius,2*radius,2*radius);
-  }
-  for (let i = 0; i < 80; i++) {
-    let x = noise() * 256, y = noise() * 256;
-    ctx.beginPath(); ctx.moveTo(x,y);
-    for (let j = 0; j < 4; j++) { x += (noise() - .42) * 9; y += noise() * 5; ctx.lineTo(x,y); }
-    ctx.lineWidth = .4 + noise(); ctx.strokeStyle = 'rgba(55,46,44,.27)'; ctx.stroke();
-  }
-  const map = new THREE.CanvasTexture(canvas);
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-  map.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.MeshStandardMaterial({ map, bumpMap: map, bumpScale: .055, vertexColors: true, roughness: .96 });
+function stoneSurface(basalt: boolean) {
+  const map=geologyTexture(basalt ? 'basalto' : 'arenisca');
+  return new THREE.MeshStandardMaterial({map,bumpMap:map,bumpScale:basalt ? .071 : .052,vertexColors:true,roughness:.94});
 }
 
 /** Clipped corners, eroded bedding planes and a level cap. The load-bearing face follows the collider. */
@@ -63,14 +35,20 @@ function rockGeometry(w: number, h: number, d: number, tint: number, basalt: boo
     for(let j=0;j<cuts;j++) outline.push([a+(c-a)*j/cuts,b+(d-b)*j/cuts]);
   }
   const n = basalt ? Math.max(2,Math.ceil(h / 3)) : Math.max(2,Math.ceil(h / .55));
-  const band = new THREE.Color(tint), shade = new THREE.Color();
+  const band = new THREE.Color(tint), shade = new THREE.Color(), neutral = new THREE.Color(0xffffff);
   const positions: number[] = [], colors: number[] = [], uv: number[] = [];
+  const edgeLengths=outline.map(([x,z],i)=>Math.hypot(outline[(i+1)%outline.length][0]-x,outline[(i+1)%outline.length][1]-z));
+  const perimeter=edgeLengths.reduce((total,length)=>total+length,0);
+  let distance=0;
+  const edgeStarts=edgeLengths.map(length=>{const start=distance;distance+=length;return start;});
+  const repeats=Math.max(1, Math.round(perimeter/2.3));
   const vertex = (point: THREE.Vector3, light: number, face: number) => {
     positions.push(point.x,point.y,point.z);
-    shade.copy(band).multiplyScalar(light).toArray(colors,colors.length);
-    const next=(face+1)%outline.length;
-    uv.push((face < 0 || Math.abs(outline[face][0]-outline[next][0]) > Math.abs(outline[face][1]-outline[next][1]) ? point.x : point.z) / 2.3,
-      (face < 0 ? point.z : point.y) / 2.3);
+    shade.copy(band).lerp(neutral,.72).multiplyScalar(light).toArray(colors,colors.length);
+    if(face<0) {uv.push(point.x/2.3,point.z/2.3);return;}
+    const [x,z]=outline[face],[nx,nz]=outline[(face+1)%outline.length];
+    const along=((point.x-x)*(nx-x)+(point.z-z)*(nz-z))/edgeLengths[face];
+    uv.push((edgeStarts[face]+along)*repeats/perimeter,point.y/2.3);
   };
   const ring = (level: number) => outline.map(([rx,rz],i) => {
     const t=level/n, irregular=.5+.5*Math.sin(seed+i*3.1+level*.9);
@@ -141,9 +119,9 @@ function batchSections(items: DestructibleItem[], center: THREE.Vector3, parent:
 }
 
 export function buildRockLandmarks(destruction: DestructibleSystem, regions: RegionManager) {
-  const mat = stoneSurface();
   for (const key of ['canon','archipielago'] as const) {
     const site = ROCK_LANDMARKS[key], basalt = key === 'archipielago';
+    const mat = stoneSurface(basalt);
     const reg = getRegionDef(site.region);
     const center = new THREE.Vector3();
     placeOnSphere(reg.frame,site.x,0,site.z,center);

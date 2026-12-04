@@ -1,9 +1,16 @@
 import * as THREE from 'three';
+import { shadeStoreGlass } from './storeGlass';
+import { rooftopFinish } from './rooftopFinish';
 import { shadeApartmentWindows } from './apartmentWindows';
 import { getWindowIntensity } from './cityFacade';
+import { paintCladding, type ArchitecturalFinish } from './architecturalSurfaces';
 
 export type FrontageStyle = 'brick' | 'limestone' | 'terracotta' | 'slate';
-const upperMaterials = new Map<FrontageStyle, THREE.MeshStandardMaterial>();
+const upperMaterials = new Map<string, THREE.MeshStandardMaterial>();
+const finishMaps = new Map<string, THREE.CanvasTexture>();
+const masonryFinishes: Record<FrontageStyle, ArchitecturalFinish> = {
+  limestone: 'travertine', brick: 'terracotta', terracotta: 'terracotta', slate: 'concrete',
+};
 
 const finishes = {
   brick: { wall: '#ae7964', trim: '#d1b292', frame: '#393f39', glass: '#536b69', shop: 'CASA NÍSPERO' },
@@ -23,14 +30,53 @@ function canvasMap(draw: (ctx: CanvasRenderingContext2D) => void) {
   return texture;
 }
 
+function glazingFinish(store: boolean, entrance = false, repeatY = 1): THREE.CanvasTexture {
+  const key = [store, entrance, repeatY].join('/');
+  const cached = finishMaps.get(key);
+  if (cached) return cached;
+  // Red carries relief, green roughness, and blue the small metallic response of the fittings.
+  const map = canvasMap(c => {
+    c.fillStyle = 'rgb(158,213,0)'; c.fillRect(0,0,512,384);
+    const rect = (color: string, x: number, y: number, w: number, h: number) => {
+      c.fillStyle = color; c.fillRect(x,y,w,h);
+    };
+    const glass = 'rgb(99,52,30)', frame = 'rgb(140,113,137)', masonry = 'rgb(177,223,3)';
+    if (store) {
+      rect(frame,7,0,498,80); rect(glass,18,82,476,279);
+      for (const x of [17,135,253,371,490]) rect(frame,x,82,5,284);
+      rect(frame,16,136,480,5); rect(frame,17,340,477,20); rect(masonry,14,360,483,7);
+      if (entrance) {
+        rect(frame,257,142,110,216); rect(glass,263,149,97,189);
+        rect('rgb(190,80,207)',276,235,4,39);
+      }
+    } else {
+      for (const y of [27,219]) {
+        rect(masonry,0,y-23,512,5);
+        for (let bay=0;bay<3;bay++) {
+          const x=28+bay*166;
+          rect(masonry,x-6,y-7,130,144); rect(frame,x,y,118,127);
+          rect(glass,x+4,y+4,110,118); rect(frame,x+55,y+3,4,123);
+          rect(frame,x+3,y+43,112,4); rect(masonry,x-8,y+127,134,7);
+        }
+      }
+    }
+  });
+  map.colorSpace = THREE.NoColorSpace;
+  map.repeat.y = repeatY;
+  map.offset.y = store ? 1 - repeatY : 0;
+  finishMaps.set(key, map);
+  return map;
+}
+
 // Each image belongs to a single physical wall panel, so a breach removes its entire storefront.
-export function makeFrontage(style: FrontageStyle, firstRowHeight: number) {
+export function makeFrontage(style: FrontageStyle, firstRowHeight: number, buriedDepth = 3.5) {
   const {wall, trim, frame, glass, shop} = finishes[style];
   let seed = 2017;
   const noise = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   function masonry(ctx: CanvasRenderingContext2D) {
     ctx.fillStyle = wall;
     ctx.fillRect(0, 0, 512, 384);
+    paintCladding(ctx, masonryFinishes[style], style === 'brick' ? .55 : .74);
     ctx.fillStyle = 'rgba(37,33,26,0.21)';
     const blockHeight = style === 'brick' ? 9 : 29;
     const blockWidth = style === 'brick' ? 24 : 64;
@@ -84,10 +130,23 @@ export function makeFrontage(style: FrontageStyle, firstRowHeight: number) {
       }
     }
   });
-    upper = new THREE.MeshStandardMaterial({map, roughness:.78, metalness:.055});
+    const finishMap = glazingFinish(false);
+    upper = new THREE.MeshStandardMaterial({map, roughness:1, metalness:.62,
+      roughnessMap:finishMap, metalnessMap:finishMap, bumpMap:finishMap, bumpScale:.023});
     upper.userData.windowReveals = true;
     shadeApartmentWindows(upper, getWindowIntensity);
     upperMaterials.set(style,upper);
+  }
+  let singleFloor = upperMaterials.get(style + '/one');
+  if (!singleFloor) {
+    singleFloor = upper.clone();
+    singleFloor.map = upper.map!.clone();
+    singleFloor.map.repeat.y = .5;
+    const finish = glazingFinish(false, false, .5);
+    singleFloor.roughnessMap = singleFloor.metalnessMap = singleFloor.bumpMap = finish;
+    singleFloor.userData.windowRows = 1;
+    shadeApartmentWindows(singleFloor, getWindowIntensity);
+    upperMaterials.set(style + '/one', singleFloor);
   }
   function storefront(entrance: boolean) {
     const map = canvasMap(ctx => {
@@ -153,15 +212,18 @@ export function makeFrontage(style: FrontageStyle, firstRowHeight: number) {
       }
     });
     // The original shell skirt reaches 3.5 m below grade.
-    map.repeat.y = firstRowHeight / (firstRowHeight - 3.5);
+    map.repeat.y = firstRowHeight / (firstRowHeight - buriedDepth);
     map.offset.y = 1 - map.repeat.y;
-    const material = new THREE.MeshStandardMaterial({map, roughness:.64, metalness:.09});
+    const finishMap = glazingFinish(true, entrance, map.repeat.y);
+    const material = new THREE.MeshStandardMaterial({map, roughness:1, metalness:.64,
+      roughnessMap:finishMap, metalnessMap:finishMap, bumpMap:finishMap, bumpScale:.025});
     material.userData.recessedGlazing = true;
+    shadeStoreGlass(material,style,entrance);
     return material;
   }
   return {
-    upper,
-    door: storefront(true), display: storefront(false),
+    upper, singleFloor,
+    door: storefront(true), display: storefront(false), roof: rooftopFinish(style),
     cap: new THREE.MeshStandardMaterial({color:trim, roughness:.92}),
   };
 }

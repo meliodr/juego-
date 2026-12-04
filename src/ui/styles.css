@@ -201,58 +201,6 @@ html, body, #app {
 .diagnostics-open #hud-fps, .diagnostics-open #hud-input-mode,
 .diagnostics-open #hud-top-controls { display: block; }
 
-.free-roam .hud-city-bar {
-  border-color: rgba(236, 225, 195, 0.32);
-  background: rgba(16, 23, 33, 0.74);
-}
-
-.free-roam .hud-city-name { color: #fff0d0; }
-
-.flight-opening {
-  justify-content: flex-start;
-  align-items: end;
-  padding: clamp(20px, 6vw, 92px);
-  background: linear-gradient(90deg, rgba(8, 12, 20, 0.93), rgba(8, 12, 20, 0.36) 49%, transparent 78%);
-  backdrop-filter: none;
-}
-
-.flight-opening .menu-card {
-  width: min(410px, 100%);
-  padding: 0;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-}
-
-.flight-opening .brand-title {
-  font-size: clamp(34px, 6vw, 67px);
-  line-height: 0.94;
-  letter-spacing: -0.065em;
-  text-wrap: balance;
-  color: #fff0d0;
-}
-
-.flight-opening .brand-subtitle {
-  margin: 12px 0 23px;
-  font-size: 16px;
-  color: #f1e6d4;
-}
-
-.flight-opening .btn {
-  border-radius: 5px;
-  background: rgba(16, 22, 31, 0.86);
-}
-
-.flight-opening .btn:hover { background: #293644; }
-
-.flight-opening .btn-primary {
-  color: #161e26;
-  background: #eacb8f;
-  border-color: #eacb8f;
-}
-
-.flight-opening .btn-primary:hover { background: #ffe7ad; }
-
 @media (max-width: 690px) {
   .map-card { padding: 13px; }
   .map-body { grid-template-columns: minmax(0, 1fr); }
@@ -459,10 +407,17 @@ html, body, #app {
 }
 
 /* ============ IN-GAME HUD ============ */
+.game-hud {
+  --hud-inset: clamp(12px, 1.7vw, 24px);
+  --hud-ink: #101b23ec;
+  --hud-line: #adc4c530;
+  --hud-label: #bdced1;
+}
+
 .hud-top-left {
   position: absolute;
-  top: 18px;
-  left: 20px;
+  top: var(--hud-inset);
+  left: var(--hud-inset);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -471,26 +426,24 @@ html, body, #app {
 
 .hud-city-bar {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bg-glass);
-  border: 1px solid var(--border-subtle);
-  border-radius: 9px;
-  padding: 7px 12px;
-  backdrop-filter: blur(6px);
-  font-size: 12px;
+  align-self: flex-start;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 18px 5px 11px;
+  background: linear-gradient(90deg, #101b23df, #101b23b8 78%, transparent);
+  border-left: 2px solid #dfc28f;
 }
 
 .hud-city-name {
-  font-weight: 800;
-  color: var(--accent-teal);
-  letter-spacing: 0.04em;
+  font: italic 500 clamp(21px, 2vw, 29px)/1.08 Georgia, serif;
+  color: #fff6e5;
+  letter-spacing: -.025em;
 }
 
 .hud-trust-pill {
-  margin-left: auto;
-  color: var(--text-dim);
+  color: #e3e8e6;
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .hud-objective {
@@ -546,8 +499,8 @@ html, body, #app {
 
 .hud-top-right {
   position: absolute;
-  top: 18px;
-  right: 20px;
+  top: var(--hud-inset);
+  right: var(--hud-inset);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -563,12 +516,22 @@ html, body, #app {
   backdrop-filter: blur(6px);
 }
 
-.hud-combat-bar {
+.hud-notices {
   position: absolute;
-  top: 66px;
+  top: 64px;
   left: 50%;
   transform: translateX(-50%);
-  width: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: min(540px, 42vw);
+}
+
+.hud-notices:has(.has-colossus) { top: var(--hud-inset); }
+
+.hud-combat-bar {
+  width: min(280px, 100%);
   background: var(--bg-glass-strong);
   border: 1px solid rgba(239, 68, 68, 0.45);
   border-radius: 9px;
@@ -601,6 +564,15 @@ html, body, #app {
   background: linear-gradient(90deg, #ef4444, #f59e0b);
 }
 
+.aim-reticle.tracking { border-color: #f4cd85; }
+.aim-reticle.tracking::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: #fff2cf;
+}
+
 .aim-reticle {
   position: absolute;
   top: 50%;
@@ -613,11 +585,17 @@ html, body, #app {
   box-shadow: 0 0 8px rgba(0, 0, 0, 0.6);
 }
 
-/* Minimap bottom-left */
-.hud-minimap-wrap {
+.hud-lower {
   position: absolute;
-  bottom: 20px;
-  left: 20px;
+  inset: auto var(--hud-inset) var(--hud-inset);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 8px;
+  align-items: end;
+}
+
+.hud-minimap-wrap {
+  justify-self: start;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -625,62 +603,73 @@ html, body, #app {
 }
 
 #minimap-canvas {
-  width: 152px;
-  height: 152px;
+  width: clamp(120px, min(15vw, 24vh), 178px);
+  max-width: 100%;
+  height: auto;
   border-radius: 50%;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+  box-shadow: 0 3px 14px #08101780;
 }
 
 .minimap-caption {
-  background: var(--bg-glass);
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  padding: 3px 9px;
+  max-width: clamp(120px, 17vw, 215px);
+  padding: 3px 8px;
+  border-left: 2px solid #89c5bd;
+  background: var(--hud-ink);
+  color: #e1ecea;
+  text-align: center;
+  line-height: 1.35;
   font-size: 11px;
-  color: var(--text-dim);
 }
 
 .hud-telemetry {
-  position: absolute;
-  bottom: 20px;
-  right: 20px;
-  width: 242px;
-  background: var(--bg-glass);
-  border: 1px solid var(--border-subtle);
-  border-radius: 11px;
-  padding: 11px 14px;
-  backdrop-filter: blur(6px);
+  justify-self: end;
+  width: min(100%, 208px);
+  background: linear-gradient(120deg, #13242ae8, #0d1822ed);
+  border: 1px solid var(--hud-line);
+  border-radius: 3px;
+  padding: 8px 12px;
+  box-shadow: 0 3px 12px #08101740;
+  font-variant-numeric: tabular-nums;
 }
+
+.hud-telemetry:has(.tele-numbers[hidden]) { width: min(100%, 164px); }
 
 .tele-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 6px;
+  gap: 6px;
 }
 
 .tele-state {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
-  color: var(--accent-teal);
+  font-size: 13px;
+  line-height: 1.15;
+  font-weight: 650;
+  color: #f7f6eb;
 }
 
 .tele-hero {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   padding: 2px 7px;
-  border-radius: 4px;
+  border-radius: 2px;
   background: rgba(255, 255, 255, 0.12);
 }
 
+.hero-health {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  font-size: 10px;
+  color: var(--hud-label);
+}
+
 .hero-hp-track {
-  height: 5px;
-  border-radius: 999px;
+  flex: 1;
+  height: 3px;
   background: rgba(255, 255, 255, 0.14);
   overflow: hidden;
-  margin-bottom: 8px;
 }
 
 .hero-hp-fill {
@@ -688,62 +677,65 @@ html, body, #app {
   background: linear-gradient(90deg, #10b981, #34d6b5);
 }
 
+.hero-hp-fill.low-health { background: #ffa580; }
+
 .tele-numbers {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  margin-bottom: 8px;
+  border-top: 1px solid var(--hud-line);
+  margin-top: 6px;
+  padding-top: 5px;
 }
+
+.tele-numbers[hidden] { display: none; }
 
 .tele-metric {
   display: flex;
   flex-direction: column;
 }
 
-.tele-val {
-  font-size: 23px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
+.tele-reading { color: #fcf9ed; line-height: 1.06; }
+.tele-reading b { font-size: 23px; font-weight: 650; }
+.tele-reading small { color: #c5d6d8; font-size: 11px; margin-left: 3px; }
+.tele-label {
+  color: var(--hud-label);
+  font-size: 10px;
+  line-height: 1.3;
 }
 
-.tele-unit {
-  font-size: 11px;
-  color: var(--text-dim);
-  margin-top: 2px;
-}
+.speed-level-caption > :last-child { white-space: nowrap; }
 
 .speed-bars {
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
-  gap: 5px;
+  gap: 3px;
+  margin-top: 7px;
 }
 
 .speed-bar {
-  height: 6px;
-  border-radius: 4px;
+  height: 3px;
   background: rgba(255, 255, 255, 0.14);
 }
 
 .speed-bar.active {
   background: var(--accent-teal);
-  box-shadow: 0 0 8px rgba(52, 214, 181, 0.5);
 }
 
 .speed-level-caption {
   display: flex;
   justify-content: space-between;
+  gap: 6px;
   font-size: 11px;
-  color: var(--text-dim);
-  margin-top: 5px;
+  color: #d2dfdf;
+  margin-top: 3px;
 }
 
 .hud-context-area {
-  position: absolute;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
+  justify-self: center;
+  max-width: 100%;
+  text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -762,7 +754,7 @@ html, body, #app {
 }
 
 .charge-box {
-  width: 220px;
+  width: min(220px, 100%);
   background: var(--bg-glass-strong);
   border: 1px solid var(--border-subtle);
   border-radius: 9px;
@@ -821,17 +813,15 @@ html, body, #app {
 }
 
 .hud-toast {
-  position: absolute;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--bg-glass-strong);
-  border: 1px solid rgba(52, 214, 181, 0.45);
-  border-radius: 9px;
-  padding: 8px 16px;
+  max-width: 100%;
+  text-align: center;
+  background: var(--hud-ink);
+  border: 1px solid var(--hud-line);
+  border-radius: 3px;
+  padding: 6px 12px;
   font-size: 13px;
   font-weight: 600;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 3px 12px #08101750;
 }
 
 .diag-panel {
@@ -859,32 +849,42 @@ html, body, #app {
   margin-bottom: 6px;
 }
 
-/* QA polish: clear tactical radar, target brackets and power status. */
-#minimap-canvas { width: clamp(120px, 13vw, 171px); height: auto; filter: drop-shadow(0 3px 8px #0007); }
-.hud-city-bar, .free-roam .hud-city-bar, #hud-clock, .minimap-caption {
-  background: transparent;
-  border: 0;
-  padding: 0;
-  backdrop-filter: none;
-  color: white;
-  text-shadow: 0 1px 3px #101419, 0 1px 8px #101419e0;
+#hud-clock {
+  color: #fff6e5;
+  background: var(--hud-ink);
+  border: 1px solid var(--hud-line);
+  border-radius: 3px;
+  padding: 4px 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
-.hud-city-name, .free-roam .hud-city-name {
-  font-family: Georgia, serif;
-  color: #fff9e8;
-  font-size: clamp(20px, 2vw, 29px);
-  font-style: italic;
-  font-weight: 500;
-  letter-spacing: -.03em;
-}
-.hud-trust-pill { color: #fff7e9; font-variant-numeric: tabular-nums; }
-#hud-clock { font-size: 15px; font-variant-numeric: tabular-nums; font-weight: 600; }
-.hud-telemetry { width: clamp(165px, 17vw, 220px); background: linear-gradient(90deg, #111c24a8, #0d171eca); border: 0; border-radius: 3px; }
-.hud-toast { top: 64px; }
-.hud-combat-bar.has-colossus { top: 14px; }
-.hud-toast.encounter-toast { top: 92px; max-width: min(580px, 85vw); text-align: center; }
-.has-colossus ~ .laser-status { bottom: 88px; }
-.flight-opening .menu-card { max-height: 84vh; }
 .target-lock { position:fixed; width:58px; height:64px; transform:translate(-50%,-50%); border:2px solid #ffca58; border-radius:12px; box-shadow:0 0 12px #f59e0b55; pointer-events:none; }
 .target-lock span { position:absolute; bottom:70px; left:50%; transform:translateX(-50%); white-space:nowrap; font:700 10px system-ui; color:#ffe6a3; text-shadow:0 2px 3px #000; }
-.laser-status { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); padding:7px 12px; border:1px solid #ffffff26; border-radius:8px; background:#0c1b2bd9; font:11px system-ui; pointer-events:none; }
+.laser-status { padding: 5px 10px; border: 1px solid var(--hud-line); border-radius: 3px; background: var(--hud-ink); font-size: 11px; }
+
+@media (max-width: 650px) {
+  .hud-upper {
+    position: absolute;
+    inset: var(--hud-inset) var(--hud-inset) auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 8px;
+  }
+  .hud-top-left, .hud-top-right, .hud-notices { position: static; }
+  .hud-notices { grid-column: 1 / -1; width: 100%; transform: none; }
+  .hud-telemetry { padding: 7px 9px; }
+  .hud-top-right { flex-wrap: wrap; justify-content: end; max-width: 48vw; }
+  .speed-level-caption { font-size: 10px; }
+}
+
+@media (max-width: 540px) {
+  .hud-lower { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .hud-context-area { grid-column: 1 / -1; grid-row: 2; }
+}
+
+@media (max-height: 480px) {
+  #minimap-canvas { width: clamp(92px, 23vh, 114px); }
+  .hud-lower { bottom: 8px; }
+}

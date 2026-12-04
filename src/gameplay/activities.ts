@@ -60,6 +60,7 @@ function spherePoint(regionId: RegionId, lx: number, lyOffset: number, lz: numbe
 export class ActivityManager {
   public readonly defs: ActivityDef[] = [];
   public activeId: string | null = null;
+  public get activeType() { return this.activeId ? this.defs.find(entry=>entry.id===this.activeId)?.type : undefined; }
   public completedIds = new Set<string>();
   public toastText: string | null = null;
   private toastTimer = 0;

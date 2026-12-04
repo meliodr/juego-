@@ -1,5 +1,6 @@
 import type { GameSettings, SurfaceType } from '../types';
-import { FlightScore, holdAudioParam } from './flightScore';
+import { holdAudioParam } from './flightScore';
+import { WorldScore, type ScoreScene } from './worldScore';
 import { ImpactSamples, type PanelSound } from './impactSamples';
 import type { UnifiedVehicle } from '../gameplay/vehicles';
 import type { Vector3 } from 'three';
@@ -17,6 +18,7 @@ export class SoundEngine {
   private ambienceDuck: GainNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private rainGain: GainNode | null = null;
   private airGain: GainNode | null = null;
   private airFilter: BiquadFilterNode | null = null;
   private urbanGain: GainNode | null = null;
@@ -32,7 +34,7 @@ export class SoundEngine {
   private started = false;
   private masterVol = 0.78;
   private musicVol = 0.35;
-  private score: FlightScore | null = null;
+  private score: WorldScore | null = null;
   private samples: ImpactSamples | null = null;
   private scorePlaying = false;
   private pauseTimer: number | null = null;
@@ -78,7 +80,7 @@ export class SoundEngine {
     this.musicGain.connect(this.masterGain);
     this.musicDuck = this.ctx.createGain();
     this.musicDuck.connect(this.musicGain);
-    this.score = new FlightScore(this.ctx, this.musicDuck);
+    this.score = new WorldScore(this.ctx, this.musicDuck);
     this.score.setPlaying(this.scorePlaying);
     this.ambienceDuck = this.ctx.createGain();
     this.ambienceDuck.connect(this.masterGain);
@@ -157,6 +159,13 @@ export class SoundEngine {
     this.trafficMotor.start();
 
     // 3. Coastal ocean surf & sea breeze
+    const rainfall=this.ctx.createBufferSource(), droplets=this.ctx.createBiquadFilter();
+    this.rainGain=this.ctx.createGain();
+    rainfall.buffer=this.noiseBuffer;rainfall.loop=true;
+    droplets.type='highpass';droplets.frequency.value=1900;
+    this.rainGain.gain.value=0;
+    rainfall.connect(droplets).connect(this.rainGain).connect(this.ambienceDuck);
+    rainfall.start(0,.73);
     const coastSrc = this.ctx.createBufferSource();
     coastSrc.buffer = this.noiseBuffer;
     coastSrc.loop = true;
@@ -211,7 +220,7 @@ export class SoundEngine {
     coastalFactor: number,
     isBraking: boolean,
     flying: boolean,
-    boosting = false,
+    boosting = false, rain=0, air=1, weatherWind=0,
   ): void {
     if (!this.scorePlaying || !this.ctx || !this.windGain || !this.windFilter
       || !this.airGain || !this.airFilter || !this.urbanGain || !this.coastGain) return;
@@ -233,9 +242,10 @@ export class SoundEngine {
     this.brakeAir += (airbrake - this.brakeAir) * (1 - Math.exp(-dt / brakeTime));
     const body = 0.013 + speed * (flying ? 0.18 : 0.035) + height * 0.026 + this.boostAir * 0.12;
     const hiss = 0.008 + speed * (flying ? 0.06 : 0.019) + this.boostAir * 0.034 + this.brakeAir * 0.18;
-    this.windGain.gain.setTargetAtTime(body, now, 0.065);
+    this.windGain.gain.setTargetAtTime((body+.024*weatherWind)*air, now, 0.065);
+    this.rainGain?.gain.setTargetAtTime(rain*(.053+.008*Math.sin(elapsed*2.1)),now,.29);
     this.windFilter.frequency.setTargetAtTime(260 + speed * 920 + this.boostAir * 460 - this.brakeAir * 130, now, 0.065);
-    this.airGain.gain.setTargetAtTime(hiss, now, 0.035);
+    this.airGain.gain.setTargetAtTime(hiss*air, now, 0.035);
     this.airFilter.frequency.setTargetAtTime(1240 + speed * 460 + this.brakeAir * 1350, now, 0.045);
 
     const coast = clamp01(coastalFactor);
@@ -244,7 +254,7 @@ export class SoundEngine {
     this.urbanGain.gain.setTargetAtTime((1 - coast) * 0.07 * groundWeight, now, 0.26);
     this.coastGain.gain.setTargetAtTime(coast * 0.105 * surfWave * groundWeight, now, 0.26);
 
-    this.score?.update(dt, speedMps, flying, boosting, isBraking);
+
   }
 
   public updateTraffic(dt: number, cars: readonly UnifiedVehicle[], listener: Vector3, right: Vector3): void {
@@ -279,6 +289,22 @@ export class SoundEngine {
     this.trafficGain.gain.setTargetAtTime(.34 * proximity * proximity * Math.min(1, speed / 5), now, .12);
   }
 
+  public birdCall(coastal:boolean):void {
+    const ctx=this.ctx;
+    if(!this.scorePlaying || !ctx || !this.ambienceDuck || ctx.state!=='running')return;
+    for(let i=0;i<(coastal?2:3);i++){
+      const voice=ctx.createOscillator(), level=ctx.createGain(), start=ctx.currentTime+i*(coastal?.23:.14);
+      const note=coastal?1140+i*140:2650+i*114, duration=coastal?.24:.09;
+      voice.type=coastal?'triangle':'sine';
+      voice.frequency.setValueAtTime(note,start);voice.frequency.exponentialRampToValueAtTime(note*(coastal?1.15:1.33),start+duration*.28);
+      voice.frequency.exponentialRampToValueAtTime(note*(coastal?.77:.94),start+duration);
+      level.gain.setValueAtTime(.0001,start);level.gain.exponentialRampToValueAtTime(coastal?.025:.016,start+.018);
+      level.gain.exponentialRampToValueAtTime(.0001,start+duration);
+      voice.connect(level).connect(this.ambienceDuck);voice.onended=()=>{voice.disconnect();level.disconnect();};
+      voice.start(start);voice.stop(start+duration+.01);
+    }
+  }
+
   public setScorePlaying(playing: boolean): void {
     if (this.scorePlaying === playing) return;
     this.scorePlaying = playing;
@@ -311,8 +337,10 @@ export class SoundEngine {
     }, 165);
   }
 
+  public updateScore(dt:number, scene:ScoreScene):void { this.score?.update(dt,scene); }
+
   public getScoreState() {
-    return this.score?.getState(this.playbackGain?.gain.value ?? 0) ?? null;
+    return this.score?.getState((this.playbackGain?.gain.value ?? 0) * (this.masterGain?.gain.value ?? 0) * (this.musicGain?.gain.value ?? 0) * (this.musicDuck?.gain.value ?? 0)) ?? null;
   }
 
   private makeRoomForImpact(depth: number, holdSeconds: number): void {
@@ -394,6 +422,21 @@ export class SoundEngine {
     flt.connect(ng);
     ng.connect(this.masterGain);
     src.start(now, 0, 0.44);
+  }
+
+  public playSonicBoom(): void {
+    if (!this.ctx || !this.masterGain || !this.started) return;
+    for (const [delay,volume] of [[0,.35],[.088,.19]]) {
+      const time=this.ctx.currentTime+delay;
+      const osc=this.ctx.createOscillator(), envelope=this.ctx.createGain();
+      osc.frequency.setValueAtTime(112,time);
+      osc.frequency.exponentialRampToValueAtTime(32,time+.26);
+      envelope.gain.setValueAtTime(.001,time);
+      envelope.gain.exponentialRampToValueAtTime(volume,time+.008);
+      envelope.gain.exponentialRampToValueAtTime(.001,time+.32);
+      osc.connect(envelope);envelope.connect(this.masterGain);osc.start(time);osc.stop(time+.33);
+      osc.onended=()=>{osc.disconnect();envelope.disconnect();};
+    }
   }
 
   public playSpeedShift(level: number): void {

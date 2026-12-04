@@ -4,10 +4,10 @@ import { CollisionWorld } from '../world/collision';
 import type { DestructibleItem } from '../world/destructibles';
 import type { OBBCollider, RegionId } from '../types';
 
-type Fitting = 'balcony' | 'canopy' | 'plant';
-type Shape = readonly [x: number, y: number, z: number, w: number, h: number, d: number];
-type Attachment = { item: DestructibleItem; matrix: THREE.Matrix4; boxes: OBBCollider[]; slot: number; batch?: THREE.InstancedMesh };
-const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+type Fitting = 'balcony' | 'canopy' | 'arcade' | 'plant' | 'skylight';
+type Shape = readonly [x: number, y: number, z: number, w: number, h: number, d: number, pitch?: number];
+type Attachment = { item: DestructibleItem; matrix: THREE.Matrix4; boxes: OBBCollider[]; enabled: boolean };
+type FittingBatch = { entries: Attachment[]; near: THREE.InstancedMesh; far: THREE.InstancedMesh; loaded: boolean };
 const metal = '#374345', concrete = '#c5b395', wood = '#a87e54';
 
 // Pixel regions of the shared 512 px fittings atlas. Gutters isolate the cutouts in mipmaps.
@@ -74,7 +74,7 @@ function makeFittingMaterial() {
   return new THREE.MeshStandardMaterial({ map, vertexColors: true, alphaTest: .36, roughness: .78, metalness: .095 });
 }
 
-function makeFitting(kind: Fitting) {
+function makeFitting(kind: Fitting, distant = false) {
   const parts: THREE.BufferGeometry[] = [], shapes: Shape[] = [];
   // Use the white texel for painted solids. A UV tile on a face carries all its fine detail.
   function finish(shape: THREE.BufferGeometry, tint: string, x: number, y: number, z: number,
@@ -89,7 +89,7 @@ function makeFitting(kind: Fitting) {
     const color = new THREE.Color(tint), data = new Float32Array(shape.attributes.position.count * 3);
     for (let i = 0; i < data.length; i += 3) color.toArray(data, i);
     shape.setAttribute('color', new THREE.BufferAttribute(data, 3));
-    // The faceted shrubs are the only primitive that is initially non-indexed.
+    // The shrubs and extruded arch need indices to share the instanced batch.
     if (!shape.index) shape.setIndex(Array.from({ length: shape.attributes.position.count }, (_, i) => i));
     parts.push(shape);
   }
@@ -101,7 +101,66 @@ function makeFitting(kind: Fitting) {
     finish(new THREE.PlaneGeometry(w, h), '#ffffff', x, y, z, pitch, yaw, tile);
   }
   function solid(tint: string, ...s: Shape) { shapes.push(s); box(tint, ...s); }
-  if (kind === 'balcony') {
+  if (kind === 'skylight') {
+    // Both panes drain outwards from a raised ridge. The curb has a single collider shared by both LODs.
+    solid('#857e70',0,.18,0,3.12,.36,2.06);
+    for(const side of [-1,1]) {
+      const pitch=side*.31;
+      finish(new THREE.PlaneGeometry(2.94,1.08),'#526d72',0,.526,side*.48,-Math.PI/2+pitch);
+      shapes.push([0,.50,side*.48,2.94,.052,1.08,pitch]);
+      if (!distant) {
+        for(const x of [-1.44,-.48,.48,1.44]) {
+          box('#a3aaa3',x,.544,side*.48,.055,.065,1.09,side*.31);
+        }
+      }
+    }
+    if (!distant) {
+      box('#a9aaa1',0,.694,0,3.04,.080,.09);
+      for (const side of [-1,1]) box('#8f938c',0,.355,side*.98,3.06,.11,.075);
+    }
+  } else if (kind === 'arcade') {
+    const span = 6.4, radius = 2.79, spring = 2.35, rise = 1.31;
+    solid(concrete, 0, 3.98, 1.42, span, .31, 3.12);
+    for (const side of [-1,1]) {
+      solid('#bb9c76', side * 2.995, spring/2, 2.69, .41, spring, .56);
+      if (!distant) {
+        box('#d0b291',side*2.995,.15,2.69,.48,.30,.68);
+        box('#dbc5a3',side*2.995,spring-.08,2.69,.49,.16,.69);
+      }
+    }
+    const arch = new THREE.Shape();
+    arch.moveTo(-span/2,3.83);
+    arch.lineTo(-span/2,spring);
+    arch.lineTo(-radius,spring);
+    arch.absellipse(0,spring,radius,rise,Math.PI,0,true,0);
+    arch.lineTo(span/2,spring);
+    arch.lineTo(span/2,3.83);
+    arch.closePath();
+    finish(new THREE.ExtrudeGeometry(arch,{depth:.51,bevelEnabled:false,curveSegments:distant?6:12}), '#cfb497',0,0,2.435);
+    if (!distant) {
+      for (let i=0;i<12;i++) {
+        const x=-span/2+(i+.5)*span/12;
+        const bottom = spring + rise * Math.sqrt(Math.max(0,1-(x/radius)**2));
+        shapes.push([x,(3.83+bottom)/2,2.69,span/12,3.83-bottom,.51]);
+      }
+      box('#90704f',0,3.86,2.97,span,.10,.11);
+      box('#d9c7a6',0,3.61,2.98,.31,.38,.11);
+    }
+  } else if (distant && kind === 'balcony') {
+    box(concrete, 0, 0, .69, 4.7, .17, 1.45);
+    face(frontRail, 0, .58, 1.38, 4.54, 1);
+    for (const side of [-1,1])
+      face(sideRail, side * 2.27, .58, .74, 1.28, 1, side * Math.PI/2);
+    box(wood, 0, 1.09, 1.38, 4.64, .066, .085);
+  } else if (distant && kind === 'canopy') {
+    face(canvasStripes, 0, -.17, .64, 3.8, 1.36, 0, -Math.PI/2 + .24);
+    face(canvasStripes, 0, -.18, .64, 3.8, 1.36, 0, Math.PI/2 + .24);
+    face(canvasStripes, 0, -.416, 1.29, 3.8, .16);
+  } else if (distant) {
+    box('#a3a6a1', 0,.55,0, 2.45,1.1,1.45);
+    face(intake,0,.596,.728,2.16,.70);
+    for (const x of [-.66,.65]) face(fan,x,1.105,0,.86,.86,0,-Math.PI/2);
+  } else if (kind === 'balcony') {
     solid(concrete, 0, 0, .69, 4.7, .17, 1.45);
     box('#82776b', 0, -.103, .69, 4.58, .065, 1.32);
     shapes.push([0,.58,1.38,4.60,1.00,.055]);
@@ -148,7 +207,10 @@ export class FacadeFittings {
   private readonly entries = new Map<string, Attachment[]>();
   private readonly owners = new Map<string, { owner: string; box: OBBCollider }>();
   private readonly byPanel = new Map<string, Attachment[]>();
-  private readonly batches = new Map<RegionId, THREE.InstancedMesh[]>();
+  private readonly batches = new Map<RegionId, FittingBatch[]>();
+  private readonly lastView = new THREE.Vector3(Infinity,Infinity,Infinity);
+  private readonly position = new THREE.Vector3();
+  private viewDirty = true;
   private readonly material = makeFittingMaterial();
 
   attach(kind: Fitting, item: DestructibleItem, yaw: number, height: number, depth: number, widthScale = 1) {
@@ -157,16 +219,16 @@ export class FacadeFittings {
     const basis = item.baseQuat.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),yaw));
     const origin = new THREE.Vector3(0,height,depth).applyQuaternion(basis).add(item.position);
     const matrix = new THREE.Matrix4().compose(origin,basis,new THREE.Vector3(widthScale,1,1));
-    const boxes = form.shapes.map(([x,y,z,w,h,d], i) => {
+    const boxes = form.shapes.map(([x,y,z,w,h,d,pitch=0], i) => {
       const id = item.colliderId + '_' + kind + '_' + i;
       const box = CollisionWorld.makeOrientedBox({id, regionId:item.regionId, center:new THREE.Vector3(x*widthScale,y,z).applyQuaternion(basis).add(origin),
-        quat:basis, hx:w*widthScale/2, hy:h/2, hz:d/2, surface:kind==='plant'?'metal':'concrete', tag:'wall', isSolid:true, isClimbableRoof:true});
+        quat:pitch ? basis.clone().multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0),pitch)) : basis, hx:w*widthScale/2, hy:h/2, hz:d/2, surface:(kind==='skylight' && pitch) || kind==='plant' ? 'metal' : 'concrete', tag:'wall', isSolid:true, isClimbableRoof:true});
       this.owners.set(id,{owner:item.colliderId,box});
       return box;
     });
     const key = item.regionId + '/' + kind;
     const list = this.entries.get(key) ?? [];
-    const entry: Attachment = {item,matrix,boxes,slot:list.length};
+    const entry: Attachment = {item,matrix,boxes,enabled:false};
     list.push(entry);
     this.entries.set(key,list);
     const attachments = this.byPanel.get(item.id) ?? [];
@@ -174,31 +236,36 @@ export class FacadeFittings {
   }
 
   finish(scene: THREE.Object3D, loaded: ReadonlySet<RegionId>, collision: CollisionWorld) {
+    const distant = new Map<Fitting,THREE.BufferGeometry>();
     for (const [key, entries] of this.entries) {
       const [region, kind] = key.split('/') as [RegionId,Fitting];
-      const batch = new THREE.InstancedMesh(this.forms.get(kind)!.geometry,this.material,entries.length);
-      batch.name = 'fachadas/' + key;
-      batch.castShadow = batch.receiveShadow = true;
-      batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      for (const entry of entries) {
-        entry.batch = batch;
-        batch.setMatrixAt(entry.slot,entry.matrix);
+      if (!distant.has(kind)) distant.set(kind,makeFitting(kind,true).geometry);
+      const near = new THREE.InstancedMesh(this.forms.get(kind)!.geometry,this.material,entries.length);
+      const far = new THREE.InstancedMesh(distant.get(kind)!,this.material,entries.length);
+      near.name = 'fachadas/' + key;
+      far.name = near.name + '/distante';
+      near.castShadow = true;
+      for (const mesh of [near,far]) {
+        mesh.count=0;
+        mesh.visible=false;
+        mesh.receiveShadow=true;
+        mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        scene.add(mesh);
       }
-      batch.computeBoundingSphere();
-      for (const entry of entries) this.update(entry.item,loaded.has(region),collision);
-      batch.visible = loaded.has(region);
-      scene.add(batch);
+      const batch: FittingBatch = {entries,near,far,loaded:loaded.has(region)};
       const regionBatches = this.batches.get(region) ?? [];
       regionBatches.push(batch); this.batches.set(region,regionBatches);
     }
+    for (const attachments of this.byPanel.values()) this.update(attachments[0].item,loaded.has(attachments[0].item.regionId),collision);
     this.entries.clear();
   }
 
   update(item: DestructibleItem, loaded: boolean, collision: CollisionWorld) {
     for (const entry of this.byPanel.get(item.id) ?? []) {
-      if (!entry.batch) continue;
-      entry.batch.setMatrixAt(entry.slot,item.broken ? hidden : entry.matrix);
-      entry.batch.instanceMatrix.needsUpdate = true;
+      const enabled = loaded && !item.broken;
+      if (enabled === entry.enabled) continue;
+      entry.enabled = enabled;
+      this.viewDirty = true;
       for (const box of entry.boxes) {
         if (loaded && !item.broken) collision.addOBB(box);
         else collision.removeBoxById(box.id);
@@ -206,7 +273,36 @@ export class FacadeFittings {
     }
   }
   stream(region: RegionId, loaded: boolean) {
-    for (const batch of this.batches.get(region) ?? []) batch.visible=loaded;
+    for (const batch of this.batches.get(region) ?? []) {
+      batch.loaded = loaded;
+      if (!loaded) batch.near.visible = batch.far.visible = false;
+    }
+    this.viewDirty = true;
+  }
+
+  updateView(camera: THREE.Vector3) {
+    if (!this.viewDirty && this.lastView.distanceToSquared(camera) < 8**2) return;
+    this.lastView.copy(camera);
+    this.viewDirty = false;
+    for (const batches of this.batches.values()) for (const {entries,near,far,loaded} of batches) {
+      if (!loaded) continue;
+      near.count = far.count = 0;
+      for (const entry of entries) {
+        if (!entry.enabled) continue;
+        const distance = this.position.setFromMatrixPosition(entry.matrix).distanceToSquared(camera);
+        if (distance > 560**2) continue;
+        const mesh = distance <= 90**2 ? near : far;
+        mesh.setMatrixAt(mesh.count++,entry.matrix);
+      }
+      for (const mesh of [near,far]) {
+        mesh.visible = mesh.count > 0;
+        if (!mesh.visible) continue;
+        mesh.computeBoundingSphere();
+        mesh.instanceMatrix.clearUpdateRanges();
+        mesh.instanceMatrix.addUpdateRange(0,mesh.count*16);
+        mesh.instanceMatrix.needsUpdate = true;
+      }
+    }
   }
   contact(colliderId: string | undefined, point: THREE.Vector3) {
     const fitting = colliderId && this.owners.get(colliderId);

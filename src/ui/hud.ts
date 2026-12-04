@@ -17,13 +17,16 @@ import type { WorldSite } from '../world/worldLife';
 import type { UrbanExpansionReport } from '../world/urbanExpansion';
 import type { ColossusKind } from '../gameplay/colossus';
 import { CITY_MAP_TYPES, drawFullWorldMap, drawMinimap, mapCanvasClickToLatLon } from './mapOverlay';
+import { renderOpeningMenu } from './openingMenu';
 
 export interface UiActions {
   onPlay: () => void;
   onStartInFlight: () => void;
   onVisitRidge: () => void;
-  onExplore: (route: 'interiores' | 'inmersion') => void;
+  onExplore: (route: 'interiores' | 'inmersion' | 'bosque' | 'ascenso') => void;
   onEnterTestArena: () => void;
+  onVisitNaturalEvent: (kind: 'volcan' | 'meteorito') => void;
+  onVisitBakery: () => void;
   onEnterColossus: (kind: ColossusKind, city?: CityId) => void;
   onVisitCutTower: () => void;
   onVisitWorkshop: (area: 'yard' | 'district') => void;
@@ -45,6 +48,7 @@ export interface UiActions {
 }
 
 type MenuSubView = 'main' | 'character' | 'controls' | 'options';
+type AtlasColossus = {kind: ColossusKind; city: CityId; variant?: {name: string}};
 
 const STATE_LABELS: Record<HeroMotionState, string> = {
   reposo: 'Reposo',
@@ -54,6 +58,7 @@ const STATE_LABELS: Record<HeroMotionState, string> = {
   salto: 'Salto',
   supersalto_carga: 'Cargando supersalto',
   caida: 'Caída',
+  natacion: 'Natación',
   despegue: 'Despegue',
   vuelo_estacionario: 'Vuelo estacionario',
   vuelo_desplazamiento: 'Vuelo activo',
@@ -105,10 +110,11 @@ export class GameUI {
   private elState!: HTMLElement;
   private elHeroBadge!: HTMLElement;
   private elHeroHpFill!: HTMLElement;
+  private elHeroHpValue!: HTMLElement;
   private elTeleNumbers!: HTMLElement;
   private elSpeedVal!: HTMLElement;
   private elAltVal!: HTMLElement;
-  private elAltUnit!: HTMLElement;
+  private elAltLabel!: HTMLElement;
   private elSpeedBarsWrap!: HTMLElement;
   private elSpeedBars: HTMLElement[] = [];
   private elSpeedCaption!: HTMLElement;
@@ -138,7 +144,7 @@ export class GameUI {
     private readonly freeRoam = false,
     private readonly landmarks: readonly WorldSite[] = [],
     neighborhoods: readonly UrbanExpansionReport[] = [],
-    private readonly encounters: readonly {kind: ColossusKind; city: CityId}[] = [],
+    private readonly encounters: readonly AtlasColossus[] = [],
   ) {
     for (const area of neighborhoods) {
       const landmark = area.buildings.find(building => building.name);
@@ -184,43 +190,47 @@ export class GameUI {
 
   private buildHudDom(): void {
     const wrap = document.createElement('div');
+    wrap.className = 'game-hud';
     wrap.style.display = 'none';
     wrap.innerHTML = `
-      <div class="hud-top-left">
-        <div class="hud-city-bar">
-          <span class="hud-city-name" id="hud-city-name">Central</span>
-          <span class="hud-trust-pill" id="hud-trust-pill">Confianza: 70%</span>
+      <div class="hud-upper">
+        <div class="hud-top-left">
+          <div class="hud-city-bar">
+            <span class="hud-city-name" id="hud-city-name">Central</span>
+            <span class="hud-trust-pill" id="hud-trust-pill">Confianza: 70%</span>
+          </div>
+          <div class="hud-objective" id="hud-obj-box" style="display:none">
+            <div class="hud-obj-kicker" id="hud-obj-kicker"></div>
+            <div class="hud-obj-title" id="hud-obj-title"></div>
+            <div class="hud-obj-desc" id="hud-obj-desc"></div>
+            <div class="hud-obj-hint" id="hud-obj-hint"></div>
+          </div>
+          <div class="hud-pill" id="hud-arena-strip" style="display:none;color:#d8b4fe;border-color:rgba(167,139,250,0.45)">
+            Zona de Pruebas: [1] Carro · [2] Bloque · [3] R. Pesado · [4] Volador · [5] Apoyo · [F5] Reiniciar
+          </div>
         </div>
-        <div class="hud-objective" id="hud-obj-box" style="display:none">
-          <div class="hud-obj-kicker" id="hud-obj-kicker"></div>
-          <div class="hud-obj-title" id="hud-obj-title"></div>
-          <div class="hud-obj-desc" id="hud-obj-desc"></div>
-          <div class="hud-obj-hint" id="hud-obj-hint"></div>
-        </div>
-        <div class="hud-pill" id="hud-arena-strip" style="display:none;color:#d8b4fe;border-color:rgba(167,139,250,0.45)">
-          Zona de Pruebas: [1] Carro · [2] Bloque · [3] R. Pesado · [4] Volador · [5] Apoyo · [F5] Reiniciar
-        </div>
-      </div>
 
-      <div class="hud-top-right">
-        <div class="hud-pill" id="hud-clock">09:15 · Mañana</div>
-        <div class="hud-pill" id="hud-fps">60 FPS</div>
-        <div class="hud-pill" id="hud-input-mode">Teclado/Ratón</div>
-        <div class="hud-pill" id="hud-top-controls">[M] Mapa · [F3] Diag · [F5] Restaurar · [Esc] Pausa</div>
+        <div class="hud-top-right">
+          <div class="hud-pill" id="hud-clock">09:15 · Mañana</div>
+          <div class="hud-pill" id="hud-fps">60 FPS</div>
+          <div class="hud-pill" id="hud-input-mode">Teclado/Ratón</div>
+          <div class="hud-pill" id="hud-top-controls">[M] Mapa · [F3] Diag · [F5] Restaurar · [Esc] Pausa</div>
+        </div>
+
+        <div class="hud-notices">
+          <div class="hud-combat-bar" id="hud-combat-bar" style="display:none">
+            <div class="enemy-bar-top">
+              <span id="hud-enemy-name">Enemigo</span>
+              <span id="hud-enemy-dist">15 m</span>
+            </div>
+            <div class="enemy-hp-track"><div class="enemy-hp-fill" id="hud-enemy-fill" style="width:100%"></div></div>
+            <div class="colossus-arms"></div>
+          </div>
+          <div class="hud-toast" id="hud-toast" style="display:none"></div>
+        </div>
       </div>
 
       <div class="diag-panel" id="hud-diag-panel" style="display:none"></div>
-
-      <div class="hud-toast" id="hud-toast" style="display:none"></div>
-
-      <div class="hud-combat-bar" id="hud-combat-bar" style="display:none">
-        <div class="enemy-bar-top">
-          <span id="hud-enemy-name">Enemigo</span>
-          <span id="hud-enemy-dist">15 m</span>
-        </div>
-        <div class="enemy-hp-track"><div class="enemy-hp-fill" id="hud-enemy-fill" style="width:100%"></div></div>
-        <div class="colossus-arms"></div>
-      </div>
 
       <div class="aim-reticle" id="hud-aim-reticle" style="display:none"></div>
 
@@ -230,45 +240,51 @@ export class GameUI {
       </div>
 
       <div id="hud-target-lock" class="target-lock" style="display:none"><span>OBJETIVO FIJADO</span></div>
-      <div id="hud-laser" class="laser-status">[L] Fijar · [Tab] Cambiar · [Y] Rayo óptico</div>
-      <div class="hud-minimap-wrap">
-        <canvas id="minimap-canvas" width="230" height="230"></canvas>
-        <div class="minimap-caption"></div>
-      </div>
+      <div class="hud-lower">
+        <div class="hud-minimap-wrap">
+          <canvas id="minimap-canvas" width="230" height="230" role="img" aria-label="Minimapa de navegación"></canvas>
+          <div class="minimap-caption"></div>
+        </div>
 
-      <div class="hud-context-area">
-        <div class="charge-box" id="hud-charge-box" style="display:none">
-          <div class="charge-label"><span id="hud-charge-title">Carga</span><span id="hud-charge-pct">0%</span></div>
-          <div class="charge-track"><div class="charge-fill" id="hud-charge-fill" style="width:0%"></div></div>
+        <div class="hud-context-area">
+          <div class="charge-box" id="hud-charge-box" style="display:none">
+            <div class="charge-label"><span id="hud-charge-title">Carga</span><span id="hud-charge-pct">0%</span></div>
+            <div class="charge-track"><div class="charge-fill" id="hud-charge-fill" style="width:0%"></div></div>
+          </div>
+          <div class="context-chip" id="hud-catch-chip" style="display:none;border-color:#38bdf8;color:#e0f2fe"></div>
+          <div class="context-chip" id="hud-holding-chip" style="display:none"></div>
+          <div class="context-chip" id="hud-grab-chip" style="display:none"></div>
+          <div id="hud-laser" class="laser-status" style="display:none"></div>
         </div>
-        <div class="context-chip" id="hud-catch-chip" style="display:none;border-color:#38bdf8;color:#e0f2fe"></div>
-        <div class="context-chip" id="hud-holding-chip" style="display:none"></div>
-        <div class="context-chip" id="hud-grab-chip" style="display:none"></div>
-      </div>
 
-      <div class="hud-telemetry">
-        <div class="tele-header">
-          <span class="tele-state" id="hud-state">Reposo</span>
-          <span class="tele-hero" id="hud-hero-badge">H01</span>
-        </div>
-        <div class="hero-hp-track"><div class="hero-hp-fill" id="hud-hero-hp" style="width:100%"></div></div>
-        <div class="tele-numbers" id="hud-tele-numbers">
-          <div class="tele-metric">
-            <span class="tele-val" id="hud-speed">0</span>
-            <span class="tele-unit">m/s velocidad</span>
+        <div class="hud-telemetry">
+          <div class="tele-header">
+            <span class="tele-state" id="hud-state">Reposo</span>
+            <span class="tele-hero" id="hud-hero-badge">H01</span>
           </div>
-          <div class="tele-metric" style="text-align:right">
-            <span class="tele-val" id="hud-alt">0</span>
-            <span class="tele-unit" id="hud-alt-unit">m altura</span>
+          <div class="hero-health">
+            <span>Salud</span>
+            <div class="hero-hp-track"><div class="hero-hp-fill" id="hud-hero-hp" style="width:100%"></div></div>
+            <span id="hud-hero-hp-value">100%</span>
           </div>
-        </div>
-        <div id="hud-speed-bars-wrap">
-          <div class="speed-bars" id="hud-speed-bars">
-            ${GAMEPLAY_CONFIG.flight.levels.map(() => '<div class="speed-bar"></div>').join('')}
+          <div class="tele-numbers" id="hud-tele-numbers">
+            <div class="tele-metric">
+              <span class="tele-label">Velocidad</span>
+              <span class="tele-reading"><b id="hud-speed">0</b><small>m/s</small></span>
+            </div>
+            <div class="tele-metric" style="text-align:right">
+              <span class="tele-label" id="hud-alt-label">Altura</span>
+              <span class="tele-reading"><b id="hud-alt">0</b><small>m</small></span>
+            </div>
           </div>
-          <div class="speed-level-caption">
-            <span id="hud-speed-caption">Nivel 1 · Combate</span>
-            <span id="hud-speed-nominal">12 m/s</span>
+          <div id="hud-speed-bars-wrap">
+            <div class="speed-bars" id="hud-speed-bars">
+              ${GAMEPLAY_CONFIG.flight.levels.map(() => '<div class="speed-bar"></div>').join('')}
+            </div>
+            <div class="speed-level-caption">
+              <span id="hud-speed-caption">Nivel 1 · Combate</span>
+              <span id="hud-speed-nominal">12 m/s</span>
+            </div>
           </div>
         </div>
       </div>
@@ -299,10 +315,11 @@ export class GameUI {
     this.elState = wrap.querySelector('#hud-state')!;
     this.elHeroBadge = wrap.querySelector('#hud-hero-badge')!;
     this.elHeroHpFill = wrap.querySelector('#hud-hero-hp')!;
+    this.elHeroHpValue = wrap.querySelector('#hud-hero-hp-value')!;
     this.elTeleNumbers = wrap.querySelector('#hud-tele-numbers')!;
     this.elSpeedVal = wrap.querySelector('#hud-speed')!;
     this.elAltVal = wrap.querySelector('#hud-alt')!;
-    this.elAltUnit = wrap.querySelector('#hud-alt-unit')!;
+    this.elAltLabel = wrap.querySelector('#hud-alt-label')!;
     this.elSpeedBarsWrap = wrap.querySelector('#hud-speed-bars-wrap')!;
     this.elSpeedBars = Array.from(wrap.querySelectorAll('#hud-speed-bars .speed-bar'));
     this.elSpeedCaption = wrap.querySelector('#hud-speed-caption')!;
@@ -359,7 +376,20 @@ export class GameUI {
     this.elFps.textContent = `${Math.round(snap.fps)} FPS`;
     this.elInputMode.textContent = snap.gamepadConnected ? 'Mando activo' : 'Teclado/Ratón';
     const mapKey = this.keybinds.formatCode(this.keybinds.bindings.toggleMap);
-    this.elMapCaption.textContent = snap.gamepadConnected ? 'Atlas' : `[${mapKey}] Atlas`;
+    const objective=snap.mapObjective;
+    const atlasHint=snap.gamepadConnected ? 'Atlas' : `[${mapKey}] Atlas`;
+    if (objective) {
+      const distance = objective.distance >= 1000
+        ? (objective.distance / 1000).toFixed(1) + '\u00a0km'
+        : Math.round(objective.distance) + '\u00a0m';
+      const vertical=Math.abs(objective.vertical)>12 && objective.distance<650
+        ? ' · '+(objective.vertical>0?'↑ ':'↓ ')+Math.round(Math.abs(objective.vertical))+' m' : '';
+      this.elMapCaption.textContent=objective.label+' · '+distance+vertical;
+      this.elMapCaption.style.borderColor=objective.color;
+    } else {
+      this.elMapCaption.textContent=atlasHint;
+      this.elMapCaption.style.borderColor='';
+    }
     this.elTopControlsHint.textContent = this.freeRoam
       ? `[${mapKey}] Atlas · [Esc] Pausa`
       : `[${mapKey}] Mapa · [F3] Diag · [${this.keybinds.formatCode(this.keybinds.bindings.restoreZone)}] Restaurar · [Esc] Pausa`;
@@ -409,7 +439,6 @@ export class GameUI {
 
     const giant = snap.colossusHud;
     this.elCombatBar.classList.toggle('has-colossus', !!giant);
-    this.elToast.classList.toggle('encounter-toast', !!giant);
     if (giant) {
       this.elCombatBar.style.display = 'block';
       const pct = Math.round(giant.health * 100);
@@ -430,9 +459,11 @@ export class GameUI {
       this.elCombatBar.style.display = 'none';
     }
 
+    this.elAimReticle.classList.toggle('tracking', snap.trackingAim);
     this.elAimReticle.style.display = snap.isAiming || snap.laserActive || giant ? 'block' : 'none';
 
-    const showSpeedTelemetry = snap.isFlying || snap.altitudeM > 1.5 || snap.speedActualMps > 9.5;
+    const submerged = snap.waterDepthM > .5;
+    const showSpeedTelemetry = submerged || snap.isFlying || snap.altitudeM > 1.5 || snap.speedActualMps > 9.5;
     this.elState.textContent = snap.isShielding
       ? 'Escudo físico'
       : snap.isBoosting && snap.isFlying
@@ -440,16 +471,18 @@ export class GameUI {
         : STATE_LABELS[snap.motionState];
     this.elHeroBadge.textContent = snap.heroId;
     this.elHeroBadge.style.borderLeft = snap.heroId === 'H02' ? '3px solid #1cd68d' : '3px solid #b53a3e';
-    this.elHeroHpFill.style.width = `${Math.round((snap.heroHp / snap.heroMaxHp) * 100)}%`;
+    const health = Math.round((snap.heroHp / snap.heroMaxHp) * 100);
+    this.elHeroHpFill.style.width = `${health}%`;
+    this.elHeroHpFill.classList.toggle('low-health', health <= 30);
+    this.elHeroHpValue.textContent = `${health}%`;
 
-    this.elTeleNumbers.style.display = showSpeedTelemetry ? 'flex' : 'none';
-    this.elSpeedBarsWrap.style.display = snap.isFlying ? 'block' : 'none';
+    this.elTeleNumbers.hidden = !showSpeedTelemetry;
+    this.elSpeedBarsWrap.hidden = !snap.isFlying;
 
     if (showSpeedTelemetry) {
       this.elSpeedVal.textContent = `${Math.round(snap.speedDisplayMps)}`;
-      const submerged = snap.waterDepthM > .5;
       this.elAltVal.textContent = `${Math.round(submerged ? snap.waterDepthM : snap.altitudeM)}`;
-      this.elAltUnit.textContent = submerged ? 'm profundidad' : 'm altura';
+      this.elAltLabel.textContent = submerged ? 'Profundidad' : 'Altura';
     }
 
     if (snap.isFlying) {
@@ -590,7 +623,7 @@ export class GameUI {
 
   private addDestination(container: Element, options: {
     id: string; name: string; detail: string; color: string; point: THREE.Vector3;
-    title?: string; markerLabel?: string; travel?: () => void; encounter?: {kind: ColossusKind; city: CityId};
+    title?: string; markerLabel?: string; travel?: () => void; encounter?: AtlasColossus;
   }): void {
     const button = document.createElement('button');
     button.type = 'button';
@@ -629,6 +662,7 @@ export class GameUI {
       fight.className = 'btn map-encounter';
       fight.dataset.encounterCity = encounter.city;
       fight.textContent = encounter.kind === 'kaiju' ? 'Combatir kaiju' : 'Combatir robot';
+      if (encounter.variant) fight.textContent += ' · ' + encounter.variant.name;
       fight.setAttribute('aria-label', fight.textContent + ' en ' + options.name);
       fight.addEventListener('click', () => this.actions.onEnterColossus(encounter.kind, encounter.city));
       row.appendChild(fight);
@@ -644,7 +678,9 @@ export class GameUI {
     const backdrop = document.createElement('div');
     backdrop.className = 'menu-backdrop interactive';
     if (snap.screen === 'menu' && this.subView === 'main') {
-      backdrop.classList.add('flight-opening');
+      backdrop.classList.add('opening-screen');
+    } else if (snap.screen === 'menu') {
+      backdrop.classList.add('illustrated-menu');
     }
 
     if (snap.screen === 'map') {
@@ -666,6 +702,7 @@ export class GameUI {
               <span><i class="map-key map-key-bridge"></i>Puente</span>
               <span><i class="map-key map-key-landmark"></i>Lugar de interés</span>
               ${this.freeRoam ? '' : '<span><i class="map-key map-key-activity"></i>Actividad</span>'}
+              <span><i aria-hidden="true" style="color:#ffc992">▲</i> Fenómeno natural</span>
               <span><i class="map-key map-key-player"></i>Tu posición</span>
               <span><i class="map-key map-key-marker"></i>Destino</span>
             </div>
@@ -751,6 +788,13 @@ export class GameUI {
       }
 
       const landmarkList = card.querySelector('#map-landmark-list')!;
+      for (const site of snap.mapPhenomena) {
+        this.addDestination(landmarkList, {
+          id: site.kind, name: site.label, detail: site.kind === 'volcano' ? 'Cráter volcánico' : 'Zona de impacto',
+          color: '#f1a36c', point: new THREE.Vector3().fromArray(site.position),
+          travel: site.kind === 'volcano' ? () => this.actions.onVisitNaturalEvent('volcan') : undefined,
+        });
+      }
       for (const landmark of this.landmarks) {
         this.addDestination(landmarkList, {
           id: landmark.id,
@@ -790,34 +834,27 @@ export class GameUI {
     const isPaused = snap.screen === 'paused';
 
     if (this.subView === 'main') {
-      card.innerHTML = `
+      if (!isPaused) renderOpeningMenu(card, this.lastHeroId, this.freeRoam, snap.hasSaveData);
+      else card.innerHTML = `
         <div class="brand-title">IMPACT: BEYOND</div>
-        <div class="brand-subtitle">${
-          isPaused
-            ? `Pausa — Estás en ${snap.currentCityName}`
-            : 'Versión 0.1.5'
-        }</div>
+        <div class="brand-subtitle">Pausa — Estás en ${snap.currentCityName}</div>
         <div class="menu-buttons">
           <button class="btn btn-primary" id="btn-play">
-            <span>${isPaused ? 'Reanudar partida' : this.freeRoam ? 'Sobrevolar Central' : 'Iniciar partida'}</span>
-            <span>${isPaused ? '[Esc]' : '→'}</span>
+            <span>Reanudar partida</span>
+            <span>[Esc]</span>
           </button>
           <div class="encounter-buttons">
             <button class="btn" id="btn-kaiju-central">Kaiju de Central</button>
             <button class="btn" id="btn-robot-austral">Robot de Nova Austral</button>
           </div>
           <button class="btn" id="btn-cut-tower"><span>Cortar la Torre del Estuario</span><span>Láser</span></button>
-          ${!isPaused && !this.freeRoam ? '<button class="btn" id="btn-start-flight"><span>Sobrevolar Central</span></button>' : ''}
-          ${!isPaused ? '<button class="btn" id="btn-ridge"><span>Perforar la Sierra del Viento</span></button>' : ''}
-          ${!isPaused ? '<button class="btn" id="btn-interiores"><span>Entrar al Mirador de Cobalto</span></button><button class="btn" id="btn-buceo"><span>Bucear en Puerto Delta</span></button>' : ''}
-          <button class="btn" id="btn-open-map"><span>${isPaused ? 'Mapa planetario y marcadores' : 'Explorar las ciudades'}</span></button>
+          <button class="btn" id="btn-open-map"><span>Mapa planetario y marcadores</span></button>
           <button class="btn" id="btn-test-arena">
             <span>Ir a Zona de Pruebas</span>
             <span style="color:#c4b5fd">Masas, muros y enemigos</span>
           </button>
-          ${isPaused ? '' : '<button class="btn" id="btn-workshop-yard"><span>Patio de Carga</span></button><button class="btn" id="btn-workshop-district"><span>Manzana de Talleres</span></button>'}
-          ${isPaused && snap.activeActivity ? '<button class="btn" id="btn-abandon-act"><span>Abandonar actividad actual</span><span class="kbd">N</span></button>' : ''}
-          ${isPaused ? '<button class="btn" id="btn-save"><span>Guardar partida</span><span>Posición y daños</span></button>' : ''}
+          ${snap.activeActivity ? '<button class="btn" id="btn-abandon-act"><span>Abandonar actividad actual</span><span class="kbd">N</span></button>' : ''}
+          <button class="btn" id="btn-save"><span>Guardar partida</span><span>Posición y daños</span></button>
           ${snap.hasSaveData ? '<button class="btn" id="btn-load"><span>Cargar última partida guardada</span><span>Continuar</span></button>' : ''}
           <button class="btn" id="btn-char">
             <span>Personaje</span>
@@ -825,21 +862,28 @@ export class GameUI {
           </button>
           <button class="btn" id="btn-controls"><span>Controles y reasignación</span><span>Personalizar teclas</span></button>
           <button class="btn" id="btn-options"><span>Opciones y parámetros</span><span>Impacto, creativo, audio</span></button>
-          ${isPaused ? `<button class="btn" id="btn-restore-zone"><span>Restaurar zona actual (${snap.currentCityName})</span><span class="kbd">F5</span></button>` : ''}
-          ${isPaused ? '<button class="btn" id="btn-restore-world"><span>Restaurar todo el mundo</span><span>Reiniciar ciudades</span></button>' : ''}
-          ${isPaused ? '<button class="btn" id="btn-mainmenu"><span>Volver al menú inicial</span><span></span></button>' : ''}
+          <button class="btn" id="btn-restore-zone"><span>Restaurar zona actual (${snap.currentCityName})</span><span class="kbd">F5</span></button>
+          <button class="btn" id="btn-restore-world"><span>Restaurar todo el mundo</span><span>Reiniciar ciudades</span></button>
+          <button class="btn" id="btn-mainmenu"><span>Volver al menú inicial</span></button>
         </div>
       `;
       card.querySelector('#btn-play')!.addEventListener('click', () =>
         isPaused ? this.actions.onResume() : this.actions.onPlay()
       );
       card.querySelector('#btn-start-flight')?.addEventListener('click', () => this.actions.onStartInFlight());
+      card.querySelector('#btn-panaderia')?.addEventListener('click', () => this.actions.onVisitBakery());
+      card.querySelector('#btn-meteorito')?.addEventListener('click', () => this.actions.onVisitNaturalEvent('meteorito'));
+      card.querySelector('#btn-volcan')?.addEventListener('click', () => this.actions.onVisitNaturalEvent('volcan'));
       card.querySelector('#btn-kaiju-central')!.addEventListener('click', () => this.actions.onEnterColossus('kaiju'));
+      card.querySelector('#btn-kaiju-forja')?.addEventListener('click', () => this.actions.onEnterColossus('kaiju', 'forja_sur'));
+      card.querySelector('#btn-kaiju-vertice')?.addEventListener('click', () => this.actions.onEnterColossus('kaiju', 'vertice_norte'));
       card.querySelector('#btn-robot-austral')!.addEventListener('click', () => this.actions.onEnterColossus('siege_mech'));
       card.querySelector('#btn-cut-tower')!.addEventListener('click', () => this.actions.onVisitCutTower());
       card.querySelector('#btn-ridge')?.addEventListener('click', () => this.actions.onVisitRidge());
       card.querySelector('#btn-interiores')?.addEventListener('click', () => this.actions.onExplore('interiores'));
       card.querySelector('#btn-buceo')?.addEventListener('click', () => this.actions.onExplore('inmersion'));
+      card.querySelector('#btn-bruma')?.addEventListener('click', () => this.actions.onExplore('bosque'));
+      card.querySelector('#btn-ascenso')?.addEventListener('click', () => this.actions.onExplore('ascenso'));
       card.querySelector('#btn-test-arena')!.addEventListener('click', () => this.actions.onEnterTestArena());
       card.querySelector('#btn-workshop-yard')?.addEventListener('click', () => this.actions.onVisitWorkshop('yard'));
       card.querySelector('#btn-workshop-district')?.addEventListener('click', () => this.actions.onVisitWorkshop('district'));
@@ -968,6 +1012,15 @@ export class GameUI {
           </select>
         </div>
         <div class="option-row">
+          <label for="opt-weather">Clima del mundo</label>
+          <select id="opt-weather">
+            <option value="auto" ${s.weather==='auto'?'selected':''}>Regional y cambiante</option>
+            <option value="despejado" ${s.weather==='despejado'?'selected':''}>Despejado</option>
+            <option value="bruma" ${s.weather==='bruma'?'selected':''}>Bruma</option>
+            <option value="lluvia" ${s.weather==='lluvia'?'selected':''}>Lluvia</option>
+          </select>
+        </div>
+        <div class="option-row">
           <span>Sombras dinámicas</span>
           <input type="checkbox" id="opt-shadows" ${s.shadows ? 'checked' : ''} />
         </div>
@@ -988,6 +1041,10 @@ export class GameUI {
           <input type="range" id="opt-vol" min="0" max="1" step="0.05" value="${s.masterVolume}" />
         </div>
         <div class="option-row">
+          <label for="opt-music">Volumen de música</label>
+          <input type="range" id="opt-music" min="0" max="1" step="0.05" value="${s.musicVolume}" />
+        </div>
+        <div class="option-row">
           <span>Sensibilidad de ratón</span>
           <input type="range" id="opt-sens" min="0.4" max="2.0" step="0.1" value="${s.mouseSensitivity}" />
         </div>
@@ -1002,10 +1059,12 @@ export class GameUI {
           creativeMode: (card.querySelector('#opt-creative') as HTMLInputElement).checked,
           maxImpactForce: parseFloat((card.querySelector('#opt-impact') as HTMLInputElement).value),
           quality: (card.querySelector('#opt-quality') as HTMLSelectElement).value as QualityPreset,
+          weather: (card.querySelector('#opt-weather') as HTMLSelectElement).value as GameSettings['weather'],
           shadows: (card.querySelector('#opt-shadows') as HTMLInputElement).checked,
           reduceCameraShake: (card.querySelector('#opt-shake') as HTMLInputElement).checked,
           speedEffects: (card.querySelector('#opt-speedfx') as HTMLInputElement).checked,
           invertY: (card.querySelector('#opt-inverty') as HTMLInputElement).checked,
+          musicVolume: parseFloat((card.querySelector('#opt-music') as HTMLInputElement).value),
           masterVolume: parseFloat((card.querySelector('#opt-vol') as HTMLInputElement).value),
           mouseSensitivity: parseFloat((card.querySelector('#opt-sens') as HTMLInputElement).value),
         };

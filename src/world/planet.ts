@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { CityId, CityInfo, RegionId, SurfaceType } from '../types';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { WORLD_SITE_SPECS } from './worldSiteSpecs';
-import { sampleMountainRise, sampleOceanDepression } from './planetRelief';
+import { foothillRise, sampleMountainRise, sampleOceanDepression } from './planetRelief';
+import { TerrainRefinement, centralSkylineRise } from './centralRelief';
+import { volcanicRise } from './volcanicRelief';
 import { terrainDamage } from './terrainDamage';
 
 export const PLANET_RADIUS = GAMEPLAY_CONFIG.planet.radiusM;
@@ -170,7 +172,7 @@ export function placeOnSphere(
   return elev;
 }
 
-export const CITIES: CityInfo[] = [
+const ORIGINAL_CITIES: CityInfo[] = [
   {
     id: 'central',
     name: 'Central',
@@ -289,6 +291,15 @@ export const CITIES: CityInfo[] = [
   },
 ];
 
+/** Arc radius whose spherical cap encloses three times the original urban area. */
+export const CITIES: CityInfo[] = ORIGINAL_CITIES.map(city => city.id === 'zona_pruebas' ? city : {
+  ...city, radiusM: 2 * PLANET_RADIUS * Math.asin(Math.sqrt(3) * Math.sin(city.radiusM / (2 * PLANET_RADIUS))),
+});
+
+export function originalCityRadius(id: CityId): number {
+  return ORIGINAL_CITIES.find(city => city.id === id)!.radiusM;
+}
+
 const EXTRA_REGION_SPECS: Array<{
   id: RegionId;
   cityId: CityId;
@@ -314,7 +325,7 @@ export const PLANET_REGIONS: RegionDef[] = [
       latDeg: c.latDeg,
       lonDeg: c.lonDeg,
       centerDir,
-      angularRadius: (c.radiusM + 80) / PLANET_RADIUS,
+      angularRadius: (originalCityRadius(c.id) + 80) / PLANET_RADIUS,
       baseElev: c.baseElev,
       isCity: true,
       frame: makeTangentFrame(centerDir, c.baseElev),
@@ -363,7 +374,9 @@ export const HIGHWAY_LINKS: Array<[RegionId, RegionId]> = [
 ];
 
 const REGION_BY_ID = new Map<RegionId, RegionDef>(PLANET_REGIONS.map((r) => [r.id, r]));
+const CENTRAL_FRAME = REGION_BY_ID.get('central')!.frame;
 const AMBER_FRAME = REGION_BY_ID.get('costa_ambar')!.frame;
+const AUSTRAL_FRAME = REGION_BY_ID.get('nova_austral')!.frame;
 
 export function getRegionDef(id: RegionId): RegionDef {
   return REGION_BY_ID.get(id)!;
@@ -453,6 +466,21 @@ function getBasePlanetElevation(unitDir: THREE.Vector3): number {
     }
   }
 
+  // The southern island has sheltered shoulders for its outer wards. Two deep
+  // tidal entrances remain between them, below the new viaducts.
+  if (unitDir.dot(AUSTRAL_FRAME.up) > .96) {
+    const east=unitDir.dot(AUSTRAL_FRAME.right)*PLANET_RADIUS;
+    const south=unitDir.dot(AUSTRAL_FRAME.forward)*PLANET_RADIUS;
+    const radius=Math.hypot(east,south);
+    if (radius>160) {
+      const angle=Math.atan2(east,south);
+      const shoreline=365+51*Math.cos(angle*2-.8)+19*Math.sin(angle*5);
+      const platform=smoothstep(160,207,radius)*(1-smoothstep(shoreline-16,shoreline+35,radius));
+      const terrace=8+1.8*Math.sin(east*.023)+1.1*Math.cos(south*.026);
+      h+=Math.max(0,terrace-h)*platform;
+    }
+  }
+
   // 3. Carve / bridge connecting great-circle highways cleanly above sea level
   for (let i = 0; i < HIGHWAY_CORRIDORS.length; i++) {
     const hc = HIGHWAY_CORRIDORS[i];
@@ -477,7 +505,7 @@ function getBasePlanetElevation(unitDir: THREE.Vector3): number {
 const SITE_GRADES=WORLD_SITE_SPECS.map(([id,x,z])=>{
   const frame=getRegionDef(id).frame;
   const dir=frame.centerDir.clone().multiplyScalar(PLANET_RADIUS).addScaledVector(frame.right,x).addScaledVector(frame.forward,z).normalize();
-  return {dir,height:getBasePlanetElevation(dir)};
+  return {id,dir,height:getBasePlanetElevation(dir)};
 });
 const PLAZA_GRADES = (['canon_oeste', 'archipielago_este'] as const).map(id => {
   const { centerDir: dir, frame } = getRegionDef(id);
@@ -525,7 +553,7 @@ function reliefAwayFromHighways(dir: THREE.Vector3): number {
   return weight;
 }
 
-function getAnalyticElevation(dir:THREE.Vector3):number {
+function getAnalyticElevation(dir:THREE.Vector3, originalScatter=false):number {
   let h=getBasePlanetElevation(dir);
   for(const grade of SITE_GRADES){
     const dot=dir.dot(grade.dir);if(dot<Math.cos(125/PLANET_RADIUS))continue;
@@ -545,12 +573,15 @@ function getAnalyticElevation(dir:THREE.Vector3):number {
     h += (base - h) * blend;
   }
   if (h > 3.5) {
-    const mountain = sampleMountainRise(dir, PLANET_RADIUS);
+    const original=sampleMountainRise(dir,PLANET_RADIUS);
+    const mountain = originalScatter ? original : Math.max(original,centralSkylineRise(dir,CENTRAL_FRAME,PLANET_RADIUS)) + foothillRise(dir, PLANET_RADIUS);
     if (mountain > 0) h += mountain * smoothstep(3.5, 15, h)
       * reliefAwayFromRegions(dir) * reliefAwayFromHighways(dir);
   } else if (h < -3.2) {
     h -= sampleOceanDepression(dir, -h) * reliefAwayFromRegions(dir);
   }
+  const volcanic=originalScatter ? 0 : volcanicRise(dir,PLANET_RADIUS);
+  if(volcanic>0)h+=volcanic*reliefAwayFromRegions(dir)*reliefAwayFromHighways(dir);
   return h;
 }
 
@@ -559,22 +590,33 @@ function getAnalyticElevation(dir:THREE.Vector3):number {
 export const TERRAIN_WIDTH_SEGMENTS=256;
 export const TERRAIN_HEIGHT_SEGMENTS=168;
 let terrainVertices:Float32Array|null=null;
+let scatterVertices:Float32Array|null=null;
 let maxTerrainRadius=PLANET_RADIUS;
 const terrainRay=new THREE.Ray(new THREE.Vector3(),new THREE.Vector3());
 const terrainA=new THREE.Vector3(),terrainB=new THREE.Vector3(),terrainC=new THREE.Vector3(),terrainPoint=new THREE.Vector3();
 let terrainFallbacks=0;
-function ensureTerrainVertices():Float32Array {
-  if(terrainVertices)return terrainVertices;
+let localTerrain:TerrainRefinement|undefined;
+function ensureTerrainVertices(originalScatter=false):Float32Array {
+  const cached=originalScatter ? scatterVertices : terrainVertices;
+  if(cached)return cached;
   const w=TERRAIN_WIDTH_SEGMENTS,h=TERRAIN_HEIGHT_SEGMENTS;
   const vertices=new Float32Array((w+1)*(h+1)*3),dir=new THREE.Vector3();
   for(let y=0;y<=h;y++)for(let x=0;x<=w;x++){
     const phi=x/w*Math.PI*2,theta=y/h*Math.PI;
     dir.set(-Math.cos(phi)*Math.sin(theta),Math.cos(theta),Math.sin(phi)*Math.sin(theta));
-    const radius=PLANET_RADIUS+getAnalyticElevation(dir),offset=(y*(w+1)+x)*3;
+    const radius=PLANET_RADIUS+getAnalyticElevation(dir,originalScatter),offset=(y*(w+1)+x)*3;
     maxTerrainRadius=Math.max(maxTerrainRadius,radius);
     vertices[offset]=dir.x*radius;vertices[offset+1]=dir.y*radius;vertices[offset+2]=dir.z*radius;
   }
-  terrainVertices=vertices;return vertices;
+  if(originalScatter){scatterVertices=vertices;return vertices;}
+  terrainVertices=vertices;
+  const platforms=SITE_GRADES.filter(site=>site.id==='canon_oeste'||site.id==='archipielago_este').map(site=>{
+    const elevation=getUndamagedElevation(site.dir);
+    return {frame:makeTangentFrame(site.dir,elevation),radius:PLANET_RADIUS+elevation};
+  });
+  localTerrain=new TerrainRefinement(vertices,w,h,CENTRAL_FRAME,PLANET_RADIUS,platforms);
+  maxTerrainRadius=Math.max(maxTerrainRadius,localTerrain.outerRadius);
+  return vertices;
 }
 /** The hull contains every terrain triangle, including the highest possible crater rim. */
 export function getTerrainOuterRadius():number {
@@ -585,39 +627,61 @@ export function getTerrainOuterRadius():number {
 export function createTerrainGeometry():THREE.SphereGeometry {
   const geometry=new THREE.SphereGeometry(PLANET_RADIUS,TERRAIN_WIDTH_SEGMENTS,TERRAIN_HEIGHT_SEGMENTS);
   (geometry.attributes.position as THREE.BufferAttribute).array.set(ensureTerrainVertices());
-  geometry.attributes.position.needsUpdate=true;geometry.computeVertexNormals();return geometry;
+  localTerrain!.refineGeometry(geometry);geometry.computeVertexNormals();return geometry;
 }
-function sampleTerrainTriangle(a:number,b:number,c:number):number {
-  const vertices=terrainVertices!;
+function sampleTerrainTriangle(a:number,b:number,c:number,vertices:Float32Array):number {
   terrainA.fromArray(vertices,a*3);terrainB.fromArray(vertices,b*3);terrainC.fromArray(vertices,c*3);
-  return terrainRay.intersectTriangle(terrainA,terrainB,terrainC,false,terrainPoint)?terrainPoint.length()-PLANET_RADIUS:NaN;
+  if(!terrainRay.intersectTriangle(terrainA,terrainB,terrainC,false,terrainPoint))return NaN;
+  if(vertices===terrainVertices)localTerrain?.surface(a,b,terrainRay,terrainPoint,terrainA,terrainB,terrainC);
+  return terrainPoint.length()-PLANET_RADIUS;
 }
-function sampleTerrainCell(cx:number,cy:number):number {
+function sampleTerrainCell(cx:number,cy:number,vertices:Float32Array):number {
   const w=TERRAIN_WIDTH_SEGMENTS,h=TERRAIN_HEIGHT_SEGMENTS;
   if(cy<0||cy>=h)return NaN;cx=(cx+w)%w;
   const a=cy*(w+1)+cx+1,b=a-1,c=(cy+1)*(w+1)+cx,d=c+1;
-  let result=cy!==0?sampleTerrainTriangle(a,b,d):NaN;
-  if(!Number.isFinite(result)&&cy!==h-1)result=sampleTerrainTriangle(b,c,d);return result;
+  let result=cy!==0?sampleTerrainTriangle(a,b,d,vertices):NaN;
+  if(!Number.isFinite(result)&&cy!==h-1)result=sampleTerrainTriangle(b,c,d,vertices);return result;
 }
-export function getUndamagedElevation(unitDir:THREE.Vector3):number {
-  const vertices=ensureTerrainVertices(),w=TERRAIN_WIDTH_SEGMENTS,h=TERRAIN_HEIGHT_SEGMENTS;
+function sampleElevation(unitDir:THREE.Vector3,originalScatter:boolean):number {
+  const vertices=ensureTerrainVertices(originalScatter),w=TERRAIN_WIDTH_SEGMENTS,h=TERRAIN_HEIGHT_SEGMENTS;
   if(Math.abs(unitDir.y)>.9999999999)return Math.abs(vertices[(unitDir.y>0?0:h*(w+1))*3+1])-PLANET_RADIUS;
   const phi=(Math.atan2(unitDir.z,-unitDir.x)+Math.PI*2)%(Math.PI*2),theta=Math.acos(clamp(unitDir.y,-1,1));
   const x=Math.min(w-1,Math.floor(phi/(Math.PI*2)*w)),y=Math.min(h-1,Math.floor(theta/Math.PI*h));
   terrainRay.direction.copy(unitDir);
-  const result=sampleTerrainCell(x,y);if(Number.isFinite(result))return result;
-  for(const dy of [-1,0,1])for(const dx of [-1,0,1])if(dx||dy){const neighbor=sampleTerrainCell(x+dx,y+dy);if(Number.isFinite(neighbor))return neighbor;}
-  terrainFallbacks++;return getAnalyticElevation(unitDir);
+  const result=sampleTerrainCell(x,y,vertices);if(Number.isFinite(result))return result;
+  for(const dy of [-1,0,1])for(const dx of [-1,0,1])if(dx||dy){const neighbor=sampleTerrainCell(x+dx,y+dy,vertices);if(Number.isFinite(neighbor))return neighbor;}
+  terrainFallbacks++;return getAnalyticElevation(unitDir,originalScatter);
+}
+export function getUndamagedElevation(unitDir:THREE.Vector3):number {
+  return sampleElevation(unitDir,false);
+}
+/** Choose persistent vegetation identities and seeds independently from later changes to terrain relief. */
+export function getNaturePlacementElevation(unitDir:THREE.Vector3):number {
+  return sampleElevation(unitDir,true);
 }
 export function getPlanetElevation(unitDir: THREE.Vector3): number {
   return getUndamagedElevation(unitDir) + terrainDamage.displacement(unitDir);
+}
+
+/** Ground extrema in the tangent frame of a rigid foundation, including the interior of its footprint. */
+export function footprintGround(position:THREE.Vector3, rotation:THREE.Quaternion, width:number,depth:number):[number,number] {
+  const normal=new THREE.Vector3(0,1,0).applyQuaternion(rotation),p=new THREE.Vector3(),radial=new THREE.Vector3();
+  const nx=Math.ceil(width/1.5),nz=Math.ceil(depth/1.5);
+  let low=Infinity, high=-Infinity;
+  for(let ix=0;ix<=nx;ix++) for(let iz=0;iz<=nz;iz++) {
+    p.set(width*(ix/nx-.5),0,depth*(iz/nz-.5)).applyQuaternion(rotation).add(position);
+    radial.copy(p).normalize();
+    const offset=(PLANET_RADIUS+getPlanetElevation(radial)-p.length())/radial.dot(normal);
+    low=Math.min(low,offset);high=Math.max(high,offset);
+  }
+  return [low,high];
 }
 
 /** Reserve city platforms, settlements and both verges of intercity roads. */
 export function canExcavateTerrain(dir: THREE.Vector3): boolean {
   return reliefAwayFromRegions(dir) > 0 && reliefAwayFromHighways(dir) > 0;
 }
-export function getTerrainStats(){return {vertices:(TERRAIN_WIDTH_SEGMENTS+1)*(TERRAIN_HEIGHT_SEGMENTS+1),fallbacks:terrainFallbacks};}
+export function getTerrainStats(){return {vertices:(TERRAIN_WIDTH_SEGMENTS+1)*(TERRAIN_HEIGHT_SEGMENTS+1)+(localTerrain?.positions.length??0)/3,fallbacks:terrainFallbacks};}
 
 export function getPlanetSurface(unitDir: THREE.Vector3, h = getPlanetElevation(unitDir)): SurfaceType {
   if (h <= SEA_LEVEL + 0.15) return 'water';

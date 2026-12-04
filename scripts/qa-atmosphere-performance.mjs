@@ -38,7 +38,7 @@ try {
         }
         if(t-start<8000){requestAnimationFrame(sample);return}
         const q=(a,p)=>a.sort((x,y)=>x-y)[Math.min(a.length-1,Math.floor(a.length*p))];
-        resolve({build:document.title,samples:frames.length,durationMs:t-start,
+        resolve({build:document.title,bundle:document.querySelector('script[type="module"][src]')?.getAttribute('src'),samples:frames.length,durationMs:t-start,
           fps:frames.length*1000/(t-start),medianMs:q(frames,.5),p95Ms:q(frames,.95),
           calls:q(calls,.5),triangles:q(tris,.5)});
       }requestAnimationFrame(sample);

@@ -23,8 +23,11 @@ export class FlightLens {
         vec2 metric = screenPos * vec2(aspect,1.);
         float r2 = dot(metric,metric) / (aspect*aspect + 1.);
         // Inverse barrel projection anchored at the optical centre and all four corners.
-        vec2 source = screenPos * (1. - strength * (1. - r2));
-        gl_FragColor = texture2D(image,source * .5 + .5);
+        vec2 source = screenPos * (1. - strength * .24 * (1. - r2));
+        vec2 uv = source*.5 + .5;
+        vec2 trail = screenPos * (strength*.078*smoothstep(.025,.58,r2));
+        gl_FragColor = texture2D(image,uv)*.4 + texture2D(image,uv-trail*.32)*.3
+                     + texture2D(image,uv-trail*.68)*.2 + texture2D(image,uv-trail)*.1;
       }`,
     depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
   });

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { paintCladding, type ArchitecturalFinish } from './architecturalSurfaces';
 
 const CELL = 64;
 const COLUMNS = 8;
@@ -32,15 +33,17 @@ function atlas(surface: HTMLCanvasElement, color: boolean): THREE.CanvasTexture 
 }
 
 /** Window recesses and stone rails share one material and one batch per façade. */
-export function makeFacade(base: string, glass: string, line: string, seed: number): THREE.MeshStandardMaterial {
+export function makeFacade(base: string, glass: string, line: string, seed: number,
+  cladding: ArchitecturalFinish = 'concrete'): THREE.MeshStandardMaterial {
   const color = sheet();
   const emission = sheet();
   const finish = sheet();
   color.ctx.fillStyle = base;
   color.ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  paintCladding(color.ctx, cladding, cladding === 'travertine' ? .84 : .48);
   emission.ctx.fillStyle = '#000';
   emission.ctx.fillRect(0, 0, WIDTH, HEIGHT);
-  finish.ctx.fillStyle = 'rgb(0,222,28)';
+  finish.ctx.fillStyle = 'rgb(168,222,7)';
   finish.ctx.fillRect(0, 0, WIDTH, HEIGHT);
   let state = seed + 613;
   const tint = new THREE.Color(glass);
@@ -73,8 +76,21 @@ export function makeFacade(base: string, glass: string, line: string, seed: numb
       pane.addColorStop(1, foot);
       color.ctx.fillStyle = pane;
       color.ctx.fillRect(x, y, width, 45);
-      finish.ctx.fillStyle = `rgb(0,${Math.round(45 + intensity * 48)},159)`;
+      finish.ctx.fillStyle = 'rgb(201,113,146)';
+      finish.ctx.fillRect(x - 2,y - 2,width + 4,49);
+      finish.ctx.fillStyle = `rgb(72,${Math.round(43 + intensity * 33)},75)`;
       finish.ctx.fillRect(x, y, width, 45);
+      finish.ctx.fillStyle = 'rgb(195,96,158)';
+      finish.ctx.fillRect(Math.floor(x + width * .51),y,2,45);
+      // Spandrels keep the stone piers and the vertical metal bands legible at skyline distance.
+      if (cladding === 'travertine' || cladding === 'copper') {
+        const stone = cladding === 'travertine';
+        const jamb = stone ? 4 : 2;
+        color.ctx.fillStyle = stone ? '#c2a57e' : '#627d7d';
+        color.ctx.fillRect(x - 3, top + 2, jamb, CELL - 2);
+        color.ctx.fillStyle = stone ? '#806e5e' : '#29474d';
+        color.ctx.fillRect(x - 3 + jamb, top + 2, 1, CELL - 2);
+      }
       color.ctx.fillStyle = 'rgba(17,32,42,.34)';
       color.ctx.fillRect(x, y, width, 3);
       color.ctx.fillRect(x + width - 2, y, 2, 45);
@@ -114,6 +130,8 @@ export function makeFacade(base: string, glass: string, line: string, seed: numb
     emissiveMap: atlas(emission.surface, true),
     roughness: 0.94,
     roughnessMap: finishMap,
+    bumpMap: finishMap,
+    bumpScale: .048,
     metalness: 0.52,
     metalnessMap: finishMap,
   });

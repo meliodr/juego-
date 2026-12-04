@@ -105,19 +105,22 @@ export class NpcSystem {
   public readonly activitySpots = new Map<string, ActivitySpot>();
   public readonly pedestrianPositionsBuf: THREE.Vector3[] = [];
 
-  private readonly bodies = new Map<string, { velocity: THREE.Vector3; stagger: number }>();
+  private readonly bodies = new Map<string, { velocity: THREE.Vector3; stagger: number; pitch: number; roll: number }>();
   private readonly group = new THREE.Group();
   private readonly shadows = new PedestrianShadows();
   private readonly collision: CollisionWorld;
   private readonly vehicles: VehicleSystem;
   private readonly destructibles: DestructibleSystem;
   private distantAccum = 0;
+  private readonly brokenPositions: THREE.Vector3[] = [];
+  private readonly collapsedCenters: THREE.Vector3[] = [];
 
   // Scratch temporaries
   private readonly _up = new THREE.Vector3();
   private readonly _right = new THREE.Vector3();
   private readonly _fwd = new THREE.Vector3();
   private readonly _mat4 = new THREE.Matrix4();
+  private readonly _desiredRotation = new THREE.Quaternion();
   private readonly _dir = new THREE.Vector3();
   private readonly _probe = new THREE.Vector3();
   private readonly _locPt = new THREE.Vector3();
@@ -203,7 +206,7 @@ export class NpcSystem {
     });
   }
 
-  private orientMesh(mesh: THREE.Object3D, up: THREE.Vector3, forward: THREE.Vector3): void {
+  private orientMesh(mesh: THREE.Object3D, up: THREE.Vector3, forward: THREE.Vector3, turnStep = Math.PI): void {
     this._fwd.copy(forward).addScaledVector(up, -forward.dot(up));
     if (this._fwd.lengthSq() < 1e-5) {
       this._fwd.set(Math.abs(up.y) < 0.9 ? 0 : 1, Math.abs(up.y) < 0.9 ? 1 : 0, 0).cross(up);
@@ -212,7 +215,7 @@ export class NpcSystem {
     this._right.crossVectors(up, this._fwd).normalize();
     this._fwd.crossVectors(this._right, up).normalize();
     this._mat4.makeBasis(this._right, up, this._fwd);
-    mesh.quaternion.setFromRotationMatrix(this._mat4);
+    mesh.quaternion.rotateTowards(this._desiredRotation.setFromRotationMatrix(this._mat4), turnStep);
   }
 
   public spawnPersistentNpc(opts: {
@@ -443,14 +446,8 @@ export class NpcSystem {
   }
 
   private checkPointNearDestroyed(pos: THREE.Vector3): boolean {
-    for (const it of this.destructibles.items.values()) {
-      if (!it.broken) continue;
-      if (it.position.distanceToSquared(pos) < 36) return true;
-    }
-    for (const b of this.destructibles.buildings.values()) {
-      if (!b.collapsed) continue;
-      if (b.center.distanceToSquared(pos) < 81) return true;
-    }
+    for (const point of this.brokenPositions) if (point.distanceToSquared(pos) < 36) return true;
+    for (const point of this.collapsedCenters) if (point.distanceToSquared(pos) < 81) return true;
     return false;
   }
 
@@ -531,7 +528,15 @@ export class NpcSystem {
     const detailedSq = GAMEPLAY_CONFIG.planet.detailedNpcRadiusM ** 2;
     this.distantAccum += dt;
     const stepDistantNow = this.distantAccum >= 1.0;
-    if (stepDistantNow) this.distantAccum = 0;
+    if (stepDistantNow) {
+      this.distantAccum = 0;
+      // Checking a resident's destination is a scheduling decision. Scan the damaged
+      // world once per simulated second, shared by everyone with a loaded itinerary.
+      this.brokenPositions.length = 0;
+      this.collapsedCenters.length = 0;
+      for (const it of this.destructibles.items.values()) if (it.broken) this.brokenPositions.push(it.position);
+      for (const b of this.destructibles.buildings.values()) if (b.collapsed) this.collapsedCenters.push(b.center);
+    }
 
     this.pedestrianPositionsBuf.length = 0;
     const heroSpeed = playerVel.length();
@@ -564,7 +569,7 @@ export class NpcSystem {
 
       // 1. Evaluate damage to home/work only when region loaded
       const regionLoaded = loadedRegions.has(a.regionId);
-      if (regionLoaded) {
+      if (regionLoaded && stepDistantNow) {
         if (!a.homeDamaged && a.homeNodeId) {
           const hn = this.navNodes.get(a.homeNodeId);
           if (hn && this.checkPointNearDestroyed(hn.pos)) a.homeDamaged = true;
@@ -826,7 +831,7 @@ export class NpcSystem {
         dt > 0 ? walkDistance / dt : 0, a.state === 'curioso', false, dSq < (a.figure.dressed && a.figure.dressed.model.geometry === a.figure.dressed.closeGeometry ? 47 : 42) ** 2);
 
       a.mesh.position.copy(a.position);
-      this.orientMesh(a.mesh, a.up, a.forward);
+      this.orientMesh(a.mesh, a.up, a.forward, dt * (moveSpeed > 3 ? 7.5 : 5.0));
     }
   }
 
@@ -841,9 +846,12 @@ export class NpcSystem {
       if (!a.mesh.visible || a.state === 'carried' || a.state === 'rescued' || a.state === 'conduciendo') continue;
       if (a.position.clone().addScaledVector(a.up, 0.85).distanceTo(center) > radius + 0.4) continue;
       let body = this.bodies.get(a.id);
-      if (!body) { body = {velocity:new THREE.Vector3(),stagger:0}; this.bodies.set(a.id,body); }
+      if (!body) { body = {velocity:new THREE.Vector3(),stagger:0,pitch:0,roll:0}; this.bodies.set(a.id,body); }
       if (body.stagger > 0.65) continue;
       body.velocity.add(impulse).clampLength(0, 24);
+      this._right.crossVectors(a.up,a.forward).normalize();
+      body.pitch = THREE.MathUtils.clamp(impulse.dot(a.forward) * .065,-.75,.75);
+      body.roll = THREE.MathUtils.clamp(-impulse.dot(this._right) * .065,-.75,.75);
       body.stagger = 1.15;
       a.calmTimer = Math.max(a.calmTimer, 4);
     }
@@ -852,7 +860,7 @@ export class NpcSystem {
   public resolveHeroContacts(pos: THREE.Vector3, velocity: THREE.Vector3, up: THREE.Vector3, radius: number, height: number): void {
     for (const a of this.agents) {
       if (!a.mesh.visible || a.state === 'carried' || a.state === 'rescued' || a.state === 'conduciendo') continue;
-      const diff = pos.clone().sub(a.position), vertical = diff.dot(up);
+      const diff = this._locPt.subVectors(pos,a.position), vertical = diff.dot(up);
       if (vertical > 1.7 || vertical < -height) continue;
       diff.addScaledVector(up, -vertical);
       const d = diff.length(), contact = radius + 0.35;
@@ -860,7 +868,8 @@ export class NpcSystem {
       const away = diff.multiplyScalar(1 / d);
       const speed = Math.max(0, -velocity.dot(away));
       if (d < contact) pos.addScaledVector(away, contact - d);
-      if (speed > 0) velocity.addScaledVector(away, speed * 0.5);
+      if (speed <= .45) continue;
+      velocity.addScaledVector(away, speed * 0.18);
       this.applyImpulseAt(a.position.clone().addScaledVector(up,0.8), away.clone().multiplyScalar(-Math.max(1.2, speed * 0.65)).addScaledVector(up,speed > 8 ? 3 : 0), 0.7);
     }
   }
@@ -874,7 +883,7 @@ export class NpcSystem {
       if (!a.mesh.visible || !loaded.has(a.regionId) || a.state === 'carried' || a.state === 'rescued' || a.state === 'conduciendo') { this.bodies.delete(a.id); continue; }
       const body = this.bodies.get(a.id);
       if (body && body.stagger > 0) {
-        body.velocity.addScaledVector(a.up,-26*dt);
+        body.velocity.addScaledVector(a.up,-13*dt);
         const hit = this.collision.sweepMove(a.position,body.velocity.clone().multiplyScalar(dt),0.3,1.68);
         a.position.copy(hit.position);
         getUpAt(a.position,a.up);
@@ -889,7 +898,11 @@ export class NpcSystem {
         body.stagger = Math.max(airborne ? 0.12 : 0,body.stagger-dt);
         a.mesh.position.copy(a.position);
         this.orientMesh(a.mesh,a.up,a.forward);
-        a.mesh.rotateX(Math.sin(Math.min(1,body.stagger)*Math.PI)*0.65);
+        const brace = THREE.MathUtils.smoothstep(body.stagger,0,.45)
+          * (.55 + .45 * THREE.MathUtils.smoothstep(1.15-body.stagger,0,.12));
+        a.mesh.rotateX(body.pitch * brace);
+        a.mesh.rotateZ(body.roll * brace);
+        posePedestrian(a.figure,a.phase,0,false,false,true,brace);
       }
       if (a.figure.dressed && a.figure.dressed.model.geometry === a.figure.dressed.closeGeometry && !(body && body.stagger > 0)) {
         const ground = this.collision.getSupportBelow(a.position, a.up, .12, .25);

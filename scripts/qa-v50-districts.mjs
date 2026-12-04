@@ -9,7 +9,7 @@ const compiled = await build({
     export { buildCityDistricts } from './src/world/cityDistricts';
     export { CENTRAL_LOW_BLOCKS, CENTRAL_SIDE_STREETS } from './src/world/centralSideStreets';
     export { CollisionWorld } from './src/world/collision';
-    export { DestructibleSystem } from './src/world/destructibles';
+    export { DestructibleSystem, GLASS_FRAGMENTS_PER_BREACH } from './src/world/destructibles';
     export { RegionManager } from './src/world/regionManager';
     export { VehicleSystem } from './src/gameplay/vehicles';
     export { NpcSystem } from './src/gameplay/npcSystem';
@@ -20,7 +20,7 @@ const compiled = await build({
 });
 const mod = { exports: {} };
 new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(createRequire(import.meta.url), mod, mod.exports);
-const { buildWorld, buildCityDistricts, CollisionWorld, DestructibleSystem, RegionManager, VehicleSystem, NpcSystem, EnemySystem,
+const { buildWorld, buildCityDistricts, CollisionWorld, DestructibleSystem, GLASS_FRAGMENTS_PER_BREACH, RegionManager, VehicleSystem, NpcSystem, EnemySystem,
   PLANET_RADIUS, getPlanetElevation, placeOnSphere } = mod.exports;
 
 // Canvas pixels are covered by browser captures. The geometry suite needs only drawing dimensions.
@@ -253,20 +253,26 @@ for (const tower of districts[0].landmarks) {
   assert.equal(glazedMeshes.length, 1);
   scene.updateMatrixWorld(true);
   assert(paneRay.intersectObjects(glazedMeshes).length > 0);
+  const chips = scene.getObjectByName('Esquirlas de impacto');
+  assert(chips.isInstancedMesh);
+  const fragmentBursts = [];
   for (const item of [front, back]) {
     assert.equal(traverse().firstSolid?.colliderId, item.colliderId, tower.name);
     const hits = destructibles.applyImpactDamage({ source: 'player', pos: item.position, dir: direction,
       speed: 100, force: 180, radius: .75, attackId: `traverse_${item.id}` }, item.colliderId);
     assert.equal(hits, 1);
     assert.equal(destructibles.getShellPanelForQa(item.id).rendered, false);
+    destructibles.update(1 / 60);
+    const before = fragmentBursts.at(-1)?.total ?? 0;
+    const expected = Math.min(GLASS_FRAGMENTS_PER_BREACH, chips.instanceMatrix.count - before);
+    assert(expected > 0, 'El lote debe tener capacidad para ambas perforaciones');
+    assert.equal(chips.count - before, expected, `Ráfaga de ${item.id}`);
+    fragmentBursts.push({panel:item.id, emitted:expected, total:chips.count});
   }
   assert.equal(paneRay.intersectObjects(glazedMeshes).length, 0, tower.name);
   assert.equal(traverse().hitSolid, false, tower.name);
   assert(interiors.snapshot().visible.includes(`interior_${tower.id}_tier_1_1`), tower.name);
   assert(interiors.snapshot().colliders > 0);
-  destructibles.update(1 / 60);
-  const chips = scene.getObjectByName('Esquirlas de impacto');
-  assert(chips.isInstancedMesh && chips.count === 24);
   assert.equal(glazedMeshes[0].children.find(child => child.name === 'Vidrio en los bordes de la brecha')?.count, 2);
   const throughM = travel.length();
   assert(throughM > 15);
@@ -283,7 +289,7 @@ for (const tower of districts[0].landmarks) {
   assert.equal(traverse().firstSolid?.colliderId, front.colliderId);
   assert.equal(destructibles.getShellPanelForQa(front.id).rendered, true);
   assert(!chips.visible);
-  report.towerPassages.push({ tower: tower.name, throughM, entry: front.id, exit: back.id, reloadAndRestore: true });
+  report.towerPassages.push({ tower: tower.name, throughM, entry: front.id, exit: back.id, fragmentBursts, reloadAndRestore: true });
 }
 let centralApproachSamples = 0;
 for (const x of [-8, 0, 8]) for (let z = -196; z <= -162; z += .5) {

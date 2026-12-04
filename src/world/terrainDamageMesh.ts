@@ -31,8 +31,8 @@ bool cutAway(vec3 p) {
     if (d > 1.145) continue;
     vec3 east = normalize(cross(abs(up.y) > .9 ? vec3(1,0,0) : vec3(0,1,0), up));
     float a = atan(dot(dir, cross(up,east)), dot(dir,east)) + uCraterPhase[i];
-    // Keep the original grassy surface behind the feathered outer lip.
-    if (d < .85 * (1. + .068*sin(3.*a+.84) + .051*sin(5.*a-.8) + .024*cos(9.*a+.23))) return true;
+    // Leave a narrow overlap at the surface rather than exposing the sky on steep slopes.
+    if (d < .97 * (1. + .068*sin(3.*a+.84) + .051*sin(5.*a-.8) + .024*cos(9.*a+.23))) return true;
   }
   for (int i = 0; i < ${MAX_TUNNELS}; i++) {
     if (i >= uTunnelCount) break;
@@ -210,7 +210,9 @@ class TerrainDamageMesh {
         const span = r * c.radius * 1.008 * craterEdge(angle + (c.phase ?? 0));
         dir.copy(c.up).multiplyScalar(base).addScaledVector(east, Math.cos(angle) * span)
           .addScaledVector(north, Math.sin(angle) * span).normalize();
-        point.copy(dir).multiplyScalar(PLANET_RADIUS + getPlanetElevation(dir) - (ring === rings ? 0.008 : 0));
+        // The outermost ring folds back beneath the intact surface and seals the cut on a slope.
+        const seal = ring === rings ? -.28 : ring === rings-1 ? .07 : 0;
+        point.copy(dir).multiplyScalar(PLANET_RADIUS + getPlanetElevation(dir) + seal);
         pos.push(point.x, point.y, point.z);
         const phi = (Math.atan2(dir.z, -dir.x) + Math.PI * 2) % (Math.PI * 2), theta = Math.acos(dir.y);
         const index = Math.round(theta / Math.PI * height) * (width + 1) + Math.round(phi / (2 * Math.PI) * width);
@@ -230,7 +232,7 @@ class TerrainDamageMesh {
     // Angular ejecta embedded in the lip, sharing one draw call with the bowl.
     let seed = (Math.round(c.center.x * 31 + c.center.y * 57 + c.center.z * 89) | 0) >>> 0;
     const random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-    const shards = 28;
+    const shards = Math.min(88,24+Math.round(c.radius*1.35));
     const shardTint = new T.Color();
     for (let s = 0; s < shards; s++) {
       const angle = (s + random() * 0.8) / shards * Math.PI * 2;
@@ -335,6 +337,15 @@ class TerrainDamageMesh {
     for (let s = 0; s < rings; s++) for (let j = 0; j < sides; j++) {
       const k = (j + 1) % sides, a = layers[s][j], b = layers[s][k], c = layers[s + 1][k], d = layers[s + 1][j];
       emit([a, b, c]); emit([a, c, d]);
+    }
+    // A bore may end beneath rock at the depth limit; close its hidden end against the side walls.
+    tunnelAxis(t,t.end,up);
+    const center = up.clone().multiplyScalar(t.baseRadius + t.slope*t.end);
+    const endDepth = PLANET_RADIUS + getPlanetElevation(up) - center.length();
+    const endRing = layers[rings];
+    if (endRing.some(v => v.depth >= 0)) {
+      const plug = {p:center,depth:endDepth,color:band};
+      for (let j=0;j<sides;j++) emit([plug,endRing[j],endRing[(j+1)%sides]]);
     }
     const buffer = geometryFrom(positions, colors); buffer.computeVertexNormals(); return buffer;
   }

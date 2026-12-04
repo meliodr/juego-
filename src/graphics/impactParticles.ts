@@ -1,5 +1,25 @@
 import * as THREE from 'three';
 
+/** Bake layered, backlit dust into a small sprite once. Each puff still costs one quad. */
+export function dustSprite() {
+  const size = 96, data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const u = (x + .5) / size * 2 - 1, v = (y + .5) / size * 2 - 1;
+    const wisps = Math.sin(u*9.2 + Math.sin(v*6.5))*Math.cos(v*8.1-u*3)
+      + .46*Math.sin(v*19.3 + u*12.4 + Math.cos(u*12));
+    const edge = Math.hypot(u + .047*Math.sin(v*13), v + .056*Math.cos(u*9)) + wisps*.075;
+    const density = 1 - THREE.MathUtils.smoothstep(edge,.06,.94);
+    const index = (y*size+x)*4;
+    data[index] = data[index+1] = data[index+2] = Math.round(255*(.76+.11*wisps+.09*v));
+    data[index+3] = Math.round(255*density*density*(.82+.1*wisps));
+  }
+  const texture = new THREE.DataTexture(data,size,size);
+  texture.minFilter = THREE.LinearMipMapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true; texture.needsUpdate = true;
+  return texture;
+}
+
 /** Camera-facing quads share one draw per blend mode, even during a collapse. */
 export class ImpactParticleBatch {
   public readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
@@ -55,7 +75,8 @@ export class ImpactParticleBatch {
         varying vec2 vUv;
         varying vec4 vTint;
         void main() {
-          gl_FragColor = vec4(vTint.rgb, vTint.a * texture2D(softMap, vUv).a);
+          vec4 sprite = texture2D(softMap, vUv);
+          gl_FragColor = vec4(vTint.rgb * ${additive ? '1.' : 'sprite.r'}, vTint.a * sprite.a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
           #include <fog_fragment>

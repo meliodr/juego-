@@ -2,6 +2,7 @@ import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { Quaternion, Vector3 } from 'three';
 import type { RegionId, SaveDataV3 } from '../types';
 import { PLANET_RADIUS, getPlanetElevation, getRegionDef, latLonToDir } from '../world/planet';
+import { hasColossusSite } from './cityColossi';
 
 const SAVE_KEY = 'impact_beyond_sandbox_save_v3';
 const ORIGINAL_RADIUS_M = 1400;
@@ -115,8 +116,7 @@ function isSaveGame(value: unknown): value is SaveDataV3 {
     typeof p.held==='boolean' && typeof p.thrown==='boolean' && typeof p.asleep==='boolean'))) return false;
   if (value.colossi !== undefined && !(Array.isArray(value.colossi) && value.colossi.every(e =>
     isObject(e) && (e.kind === 'kaiju' || e.kind === 'siege_mech') &&
-    (e.city === undefined || (e.kind === 'kaiju' ? e.city === 'central' || e.city === 'costa_ambar'
-      : e.city === 'nova_austral' || e.city === 'altos_de_lumbre')) &&
+    (e.city === undefined || hasColossusSite(e.kind,e.city)) &&
     [e.hp, e.leftHp, e.rightHp].every(n => isFiniteNumber(n) && n >= 0)))) return false;
   if (value.urbanCuts !== undefined && !(Array.isArray(value.urbanCuts) && value.urbanCuts.every(c =>
     isObject(c) && typeof c.id === 'string' && isFiniteNumber(c.height) &&

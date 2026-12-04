@@ -117,7 +117,7 @@ type PosedRig = Pick<PedestrianFigure, 'hips' | 'torso' | 'head' | 'restHeight'>
   right: PedestrianFigure['right'] & { foot?: THREE.Bone };
 };
 
-export function posePedestrian(fig: PedestrianFigure, phase: number, speed: number, looking: boolean, help: boolean, near = true) {
+export function posePedestrian(fig: PedestrianFigure, phase: number, speed: number, looking: boolean, help: boolean, near = true, brace = 0) {
   if (!fig.requested && typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
     fig.requested = true;
     void dressCivilian(fig.wardrobe).then(dressed => {
@@ -141,7 +141,7 @@ export function posePedestrian(fig: PedestrianFigure, phase: number, speed: numb
   rig.hips.position.y = rig.restHeight - (.012 + .015 * pace) * (1 - Math.cos(2 * phase)) * stride;
   rig.hips.rotation.y = swing * .073;
   rig.hips.rotation.z = rocking * .046 * stride + fig.gaitOffset * .17;
-  rig.torso.rotation.x = pace * .13 + .020;
+  rig.torso.rotation.x = pace * .13 + .020 + brace * .30;
   rig.torso.rotation.y = -.12 * swing;
   rig.torso.rotation.z = -rig.hips.rotation.z * .64;
   rig.head.rotation.y = looking ? .12 * Math.sin(phase * .35) : -.050 * swing + fig.gaitOffset;
@@ -149,12 +149,12 @@ export function posePedestrian(fig: PedestrianFigure, phase: number, speed: numb
   for (const [limb, sign] of [[rig.left, 1], [rig.right, -1]] as const) {
     const step = swing * sign;
     const forwardSwing = Math.max(0, Math.cos(phase) * sign) * stride;
-    const knee = .045 + forwardSwing * (.73 + .54 * pace);
-    limb.hip.rotation.x = -(.54 + .18 * pace) * step - knee * .31;
+    const knee = .045 + forwardSwing * (.73 + .54 * pace) + brace * (.54 + .12 * sign);
+    limb.hip.rotation.x = -(.54 + .18 * pace) * step - knee * .42;
     limb.knee.rotation.x = knee;
     if (limb.foot) limb.foot.rotation.x = -.68 * (limb.hip.rotation.x + knee) + Math.max(0, -step) * .18;
     limb.shoulder.rotation.x = .44 * step - .07 + fig.gaitOffset;
-    limb.elbow.rotation.x = -.18 - .54 * pace - Math.max(0, -step) * .23;
-    limb.shoulder.rotation.z = help ? -sign * (2.32 + .15 * Math.sin(phase)) : -sign * (.046 + .028 * forwardSwing);
+    limb.elbow.rotation.x = -.18 - .54 * pace - Math.max(0, -step) * .23 - brace * .84;
+    limb.shoulder.rotation.z = help ? -sign * (2.32 + .15 * Math.sin(phase)) : -sign * (.046 + .028 * forwardSwing + brace * .80);
   }
 }

@@ -4,12 +4,14 @@ import type { OBBCollider, RegionId } from '../types';
 import type { DestructibleSystem } from './destructibles';
 import { CollisionWorld } from './collision';
 import type { RegionManager } from './regionManager';
+import { BuildingBreach, readBreachBounds, type BreachRecord } from './buildingBreach';
 
 export interface UrbanCutRecord {
   id: string;
   height: number;
   axis: 'x' | 'z';
   side: -1 | 1;
+  holes?: Pick<BreachRecord,'min'|'max'>[];
 }
 export interface CutPart {
   x: number; bottom: number; z: number; w: number; h: number; d: number; roll: number;
@@ -25,6 +27,7 @@ type Split = {
   lot: CutLot; cut: UrbanCutRecord; lower: THREE.Group; upper: THREE.Group;
   lowerBoxes: MovingBox[]; upperBoxes: MovingBox[];
   progress: number; distance: number; tilt: number;
+  openings: BuildingBreach[];
 };
 type Stroke = {
   lot: CutLot; cut: UrbanCutRecord; min: number; max: number; last: number; needed: number;
@@ -80,7 +83,7 @@ export class LaserCutBuildings {
     this.stroke = null;
   }
   hit(colliderId: string | null, worldPoint: THREE.Vector3): boolean {
-    const target = colliderId ? this.byCollider.get(colliderId) : undefined;
+    const target = colliderId ? this.byCollider.get(colliderId.split('~',1)[0]) : undefined;
     if (!target || this.splits.has(target.lot.id) || !this.structures.canCutCityStructure(target.lot.id)) return false;
     const { lot, part } = target;
     const p = worldPoint.clone().sub(lot.origin).applyQuaternion(lot.rotation.clone().invert());
@@ -122,6 +125,8 @@ export class LaserCutBuildings {
   }
 
   private split(lot: CutLot, cut: UrbanCutRecord, settled: boolean) {
+    const existingHoles = this.structures.getBreachShape(lot.id);
+    if (existingHoles?.length) cut.holes = existingHoles;
     if (!this.structures.setCityStructureCut(lot.id,true)) return;
     const lower = new THREE.Group(), upper = new THREE.Group();
     const region = this.regions.getRegion(lot.regionId);
@@ -132,7 +137,7 @@ export class LaserCutBuildings {
     lower.position.copy(lot.origin);
     lower.quaternion.copy(lot.rotation);
     const width = cut.axis === 'x' ? lot.depth : lot.width;
-    const split: Split = { lot, cut, lower, upper, lowerBoxes: [], upperBoxes: [],
+    const split: Split = { lot, cut, lower, upper, lowerBoxes: [], upperBoxes: [], openings: [],
       progress: settled ? 1 : 0, distance: Math.min(10, Math.max(2.8, width * .36)),
       tilt: THREE.MathUtils.degToRad(9 + Math.min(4, lot.height / 32)) };
     const groups = [new Map<THREE.Material, THREE.BufferGeometry[]>(), new Map<THREE.Material, THREE.BufferGeometry[]>()];
@@ -194,6 +199,24 @@ export class LaserCutBuildings {
       }
     });
     this.splits.set(lot.id, split);
+    if (Array.isArray(cut.holes)) for (const [group,parts,yOffset] of [
+      [lower,split.lowerBoxes,0],[upper,split.upperBoxes,cut.height],
+    ] as const) {
+      const offset = new THREE.Vector3(0,-yOffset,0);
+      const holes = cut.holes.slice(0,24).map(readBreachBounds).filter(box=>box!==null).map(box=>box.translate(offset));
+      if (!holes.length) continue;
+      for (const {box,center,rotation} of parts) {
+        box.origin.copy(center).applyQuaternion(group.quaternion).add(group.position);
+        box.quat.multiplyQuaternions(group.quaternion,rotation);
+      }
+      const breach = new BuildingBreach(group,parts.map(p=>p.box),this.structures.breachMaterial);
+      for (const hole of holes) breach.add(hole);
+      const inverse = group.quaternion.clone().invert();
+      parts.length = 0;
+      for (const box of breach.boxes.values()) parts.push({box,
+        center:box.origin.clone().sub(group.position).applyQuaternion(inverse), rotation:inverse.clone().multiply(box.quat)});
+      split.openings.push(breach);
+    }
     this.pose(split, true);
   }
 
@@ -233,6 +256,7 @@ export class LaserCutBuildings {
   private reset(split: Split) {
     const regionId = split.lot.regionId;
     for (const part of [...split.upperBoxes, ...split.lowerBoxes]) this.regions.removeStaticCollider(regionId, part.box);
+    for (const opening of split.openings) opening.dispose();
     for (const group of [split.upper, split.lower]) {
       for (const mesh of group.children) (mesh as THREE.Mesh).geometry.dispose();
       group.removeFromParent();

@@ -70,12 +70,6 @@ export function shadeExcavation(material: T.MeshStandardMaterial, stone: T.Textu
         float edge = 1. + .068*sin(3.*a+.84) + .051*sin(5.*a-.8) + .024*cos(9.*a+.23);
         float radius = d/edge;
         exposed = 1.-smoothstep(.72,.98,radius);
-        if (radius > .855) {
-          vec3 cell = floor(vCutWorld*14.);
-          float fleck = fract(sin(dot(mod(cell,317.),vec3(13.713,63.37,47.121)))*43758.5);
-          float coverage = smoothstep(.855,.997,radius);
-          if (.76*fleck+.24*grain.r < coverage) discard;
-        }
         float warped = a*4. + .92*sin(a*3.+.9) + .24*sin(d*13.-a*2.) + .6*(grain.r-.5);
         float width = max(.008, .026*(1.-d*.57));
         fissure = (1.-smoothstep(width,width+fwidth(warped)+.023,abs(sin(warped))))

@@ -36,6 +36,15 @@ export class PlanetSurfaceTiles {
     this.owners = new Uint8Array(positions.count);
     for(let y=0;y<h;y++)for(let x=0;x<w;x++)
       this.owners[y*(w+1)+x]=Math.floor(y*rows/h)*columns+Math.floor(x*columns/w);
+    // Vertices added by local terrain refinement have no coarse-grid index. Assign their true
+    // geographic sector, keeping the polar patch small and horizon culling effective.
+    for(let i=(w+1)*(h+1);i<positions.count;i++){
+      scratch.fromBufferAttribute(positions,i).normalize();
+      const lon=(Math.atan2(scratch.z,-scratch.x)+Math.PI*2)%(Math.PI*2);
+      const col=Math.min(columns-1,Math.floor(lon/(2*Math.PI)*columns));
+      const row=Math.min(rows-1,Math.floor(Math.acos(scratch.y)/Math.PI*rows));
+      this.owners[i]=row*columns+col;
+    }
     let minimum=Infinity, maximum=0;
     for(let i=0;i<index.count;i+=3) {
       const a=index.array[i],b=index.array[i+1],c=index.array[i+2];

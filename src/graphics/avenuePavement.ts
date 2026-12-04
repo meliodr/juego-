@@ -79,7 +79,7 @@ export function avenuePavement() {
     for (let y = 0; y < height; y++) {
       const z = centerZ - 18 + y * 36 / height;
       const dist = Math.abs(z);
-      if (crossing && dist >= 40 && dist <= 60) continue;
+      if (crossing && dist >= 38.3 && dist <= 61.7) continue;
       if (crossing && ((dist > 35 && dist < 38.3) || (dist > 61.7 && dist < 65))) {
         ctx.fillStyle = '#c9c9b8';
         for (let x = 28; x < width-28; x += 25) ctx.fillRect(x, y, 12, 1);
@@ -90,6 +90,30 @@ export function avenuePavement() {
       ctx.fillStyle = '#b8bcb2';
       ctx.fillRect(8, y, 2.6, 1); ctx.fillRect(501, y, 2.6, 1);
       if (y % 113 < 47) { ctx.fillRect(128, y, 2.8, 1); ctx.fillRect(382, y, 2.8, 1); }
+    }
+    if (crossing) {
+      // Only approaching traffic sees a stop line. Both arrows point toward the zebra crossing.
+      const direction = Math.sign(centerZ) * (Math.abs(centerZ) === 35 ? 1 : -1);
+      const stopZ = Math.sign(centerZ) * (Math.abs(centerZ) === 35 ? 33.8 : 66.2);
+      const stopY = (stopZ - centerZ + 18) * height / 36;
+      const firstLane = direction > 0 ? 256 : 0;
+      ctx.fillStyle = '#c7c7b9';
+      ctx.fillRect(firstLane + 11, stopY - 3, 234, 6);
+      for (const laneX of [firstLane + 64, firstLane + 192]) {
+        const tip = stopY - direction * 85;
+        const shoulder = tip - direction * 28;
+        const tail = tip - direction * 82;
+        ctx.beginPath();
+        ctx.moveTo(laneX, tip);
+        ctx.lineTo(laneX + 12, shoulder);
+        ctx.lineTo(laneX + 4, shoulder + direction * 2);
+        ctx.lineTo(laneX + 4, tail);
+        ctx.lineTo(laneX - 4, tail);
+        ctx.lineTo(laneX - 4, shoulder + direction * 2);
+        ctx.lineTo(laneX - 12, shoulder);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
     const material = finish(canvas, .90);
     cache.set(key, material);
@@ -116,5 +140,34 @@ export function avenuePavement() {
     ctx.fillStyle = i % 2 ? 'rgba(52,52,47,.12)' : 'rgba(240,237,220,.17)';
     ctx.fillRect(random()*width, random()*height, 1.5, 1.1);
   }
-  return { lanes, unmarked, sidewalk: finish(walk.canvas, .91, true), materials: cache };
+  const boulevard = sheet();
+  const pavers = boulevard.ctx;
+  pavers.drawImage(walk.canvas, 0, 0);
+  // A two-tone stone wave runs along the tree line. Each tessera belongs to the pavement texture.
+  const borderStart = 164, borderEnd = 252;
+  pavers.fillStyle = '#968d7c';
+  pavers.fillRect(borderStart, 0, borderEnd - borderStart, height);
+  for (let y = 0; y < height; y += 4) {
+    const wave = 208 + 15 * Math.sin(2 * Math.PI * y / 128);
+    for (let x = borderStart; x < borderEnd; x += 4) {
+      const edge = Math.min(x - borderStart, borderEnd - 4 - x);
+      const basalt = edge === 0 || Math.abs(x + 2 - wave) < 7.5;
+      const ochre = edge === 8;
+      const lightness = (basalt ? 36 : ochre ? 55 : 72) + random() * 8;
+      pavers.fillStyle = `hsl(${basalt ? '153 6%' : ochre ? '34 29%' : '40 18%'} ${lightness}%)`;
+      pavers.fillRect(x + .2, y + .2, 3.65, 3.65);
+    }
+  }
+  const promenade = finish(boulevard.canvas, .89, true);
+  promenade.map!.wrapT = THREE.RepeatWrapping;
+  return { lanes, unmarked, sidewalk: finish(walk.canvas, .91, true), promenade, materials: cache };
+}
+
+/** Keep the stonework aligned, including where the sidewalks split around the intersections. */
+export function alignPromenadePavers(geometry: THREE.BoxGeometry, centerZ: number, side: number) {
+  const uv = geometry.attributes.uv, position = geometry.attributes.position, normal = geometry.attributes.normal;
+  const length = 896 * 13.15 / 512; // Equal-sized tesserae across and along the 13.15 m sidewalk.
+  for (let i = 0; i < uv.count; i++) {
+    if (normal.getY(i) > .9) uv.setY(i, -(centerZ + side * position.getZ(i)) / length);
+  }
 }

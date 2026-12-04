@@ -1,4 +1,5 @@
 import * as T from 'three';
+import { makeExcavationStone } from '../graphics/excavationStone';
 import type { CityId, SurfaceType } from '../types';
 import { CollisionWorld } from './collision';
 import { getRegionDef, placeOnSphere } from './planet';
@@ -143,10 +144,14 @@ function surface(yard: Yard, paved: boolean) {
     c.fillStyle=gradient; c.fillRect(0,0,512,768);
   }
   const tex = new T.CanvasTexture(canvas); tex.colorSpace = T.SRGBColorSpace; tex.anisotropy=4;
+  groundPatch(yard, tex, 0, length/2-9, width, length, paved?'Pavimento del muelle de carga':'Tierra compactada del obrador');
+}
+
+function groundPatch(yard: Yard, tex: T.Texture, side: number, along: number, width: number, length: number, name: string) {
   const positions:number[]=[], normals:number[]=[], uv:number[]=[], triangles:number[]=[];
   const nx=16, nz=24;
   for (let j=0;j<=nz;j++) for (let i=0;i<=nx;i++) {
-    const point=yard.point((i/nx-.5)*width,j/nz*length-9,.045);
+    const point=yard.point(side+(i/nx-.5)*width,along+(j/nz-.5)*length,.045);
     positions.push(...point.toArray()); normals.push(...point.normalize().toArray()); uv.push(i/nx,j/nz);
     const a=j*(nx+1)+i;
     if(i<nx && j<nz) triangles.push(a,a+nx+1,a+1,a+1,a+nx+1,a+nx+2);
@@ -157,7 +162,7 @@ function surface(yard: Yard, paved: boolean) {
   geo.setAttribute('uv',new T.Float32BufferAttribute(uv,2)); geo.setIndex(triangles);
   const mesh=new T.Mesh(geo,new T.MeshStandardMaterial({map:tex,roughness:.96,transparent:true,depthWrite:false,
     polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2}));
-  mesh.name=paved?'Pavimento del muelle de carga':'Tierra compactada del obrador'; mesh.receiveShadow=true;
+  mesh.name=name; mesh.receiveShadow=true;
   yard.group.add(mesh);
 }
 
@@ -286,4 +291,135 @@ export function buildColossusSites(regions: RegionManager): void {
   construction(works); works.finish();
   const docks=new Yard('nova_austral',regions,-179,10,5,-54);
   freight(docks); docks.finish();
+}
+
+export function buildRegionalColossusLandmarks(regions: RegionManager): void {
+  const foundry = new Yard('forja_sur',regions,-184,161,36,-43);
+  foundry.group.name = 'Tolvas del cargadero de Forja';
+  oreLoadingPlant(foundry.model(-22,44,-.28));
+  groundPatch(foundry, quarryFloor(false), -21,43,25,37,'Balasto y escoria del cargadero');
+  foundry.finish();
+
+  const moraine = new Yard('vertice_norte',regions,-71,-196,20,55);
+  moraine.group.name = 'Frente de gneis de Vértice';
+  glacierBed(moraine);
+  groundPatch(moraine,quarryFloor(true),-11,65,43,38,'Derrubios de la morrena');
+}
+
+function oreLoadingPlant(f: Fixture) {
+  const steel = 0x435458, oxidized = 0xa46241, rim = 0x998d77;
+  // The broad silo and the smaller cyclone share an elevated, braced transfer conveyor.
+  f.piece([0,.15,0],[13,.65,19],0x696760,'concrete');
+  for (const [x,z,r,base,height,tint] of [[-2.8,3.1,2.5,.35,13,0xb4a28b],[3,-2.6,1.53,3.45,6.7,oxidized]]) {
+    f.piece([x,base+height/2,z],[r*2,height,r*2],tint,'metal',undefined,'tube');
+    for(let band=0;band<=4;band++)f.piece([x,base+height*band/4,z],[r*2+.14,.15,r*2+.14],rim,undefined,undefined,'tube');
+    const top=base+height;
+    for(let i=0;i<12;i++){
+      const a=i*Math.PI/6,b=(i+1)*Math.PI/6;
+      const x1=x+Math.cos(a)*r,z1=z+Math.sin(a)*r,x2=x+Math.cos(b)*r,z2=z+Math.sin(b)*r;
+      f.bar([x1,top,z1],[x1,top+.91,z1],.07,.07,yellow);
+      f.bar([x1,top+.9,z1],[x2,top+.9,z2],.08,.08,yellow);
+      if(base>1 && i%3===0) f.bar([x1,.32,z1],[x1,base,z1],.22,.22,steel,'metal');
+    }
+    f.piece([x,top+.31,z],[r*.81,.62,r*.81],steel,undefined,undefined,'tube');
+    // One maintenance ladder on the sun-facing wall.
+    for(const rail of [-.32,.32]) f.bar([x+rail,base,z-r-.14],[x+rail,top+.94,z-r-.14],.08,.08,steel);
+    for(let h=base+.34;h<top+.8;h+=.47) f.piece([x,h,z-r-.14],[.72,.075,.075],steel);
+  }
+  const start:XYZ=[-2.8,12,3],end:XYZ=[2.85,5.1,-8.1];
+  f.bar(start,end,1.76,.48,0x73695f,'metal');
+  for(const side of [-1,1]) {
+    const a=new T.Vector3(...start), b=new T.Vector3(...end), lateral=new T.Vector3(-.89,0,-.45).multiplyScalar(side*.85);
+    a.add(lateral);b.add(lateral);
+    for(let i=0;i<7;i++){
+      const p=a.clone().lerp(b,i/7),q=a.clone().lerp(b,(i+1)/7),lift=new T.Vector3(0,1.25,0);
+      f.bar(p.toArray(),q.clone().add(lift).toArray(),.15,.15,steel);
+      f.bar(p.clone().add(lift).toArray(),q.clone().add(lift).toArray(),.13,.15,yellow);
+    }
+    f.bar([b.x,.30,b.z],b.toArray(),.25,.27,steel,'metal');
+  }
+}
+
+function quarryFloor(cold: boolean) {
+  const canvas=document.createElement('canvas');canvas.width=canvas.height=384;
+  const c=canvas.getContext('2d')!,pixels=c.createImageData(384,384);
+  let state=cold?19237:53489;
+  const random=()=>((state=(Math.imul(state,1664525)+1013904223)>>>0)/4294967296);
+  const tint=cold?[119,125,131]:[106,89,74];
+  for(let y=0;y<384;y++)for(let x=0;x<384;x++){
+    const j=(y*384+x)*4,grain=random()*31-15,vein=Math.sin(x*.12+y*.14+1.7*Math.sin(y*.11))*.5+.5;
+    const shade=grain+vein*(cold?23:10)+8*Math.sin(x*.034+y*.047);
+    for(let k=0;k<3;k++)pixels.data[j+k]=tint[k]+shade;
+    const rim=Math.max(Math.abs(x/192-1),Math.abs(y/192-1))+.08*Math.sin(x*.032)*Math.cos(y*.07);
+    pixels.data[j+3]=Math.round(255*(1-T.MathUtils.smoothstep(rim,.66,.98)));
+  }
+  c.putImageData(pixels,0,0);
+  const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=4;return tex;
+}
+
+function glacierBed(yard: Yard) {
+  // A weathered dipping bed breaks across the grain into an asymmetric crest and a broad toe.
+  const outline=[[-.48,-.19],[-.31,-.48],[.18,-.50],[.47,-.31],[.50,.14],[.31,.45],[-.12,.50],[-.45,.30]];
+  const rings=[[-.53,1,1,0,0],[-.16,1,.94,.01,.02],[-.105,.90,.93,.01,.01],
+    [.17,.70,.81,.10,.03],[.22,.73,.82,.09,.04],[.45,.42,.54,.18,.04]];
+  const vertices:number[]=[], triangles:number[]=[];
+  for(const [j,[y,sx,sz,ox,oz]] of rings.entries()) {
+    for(const [i,[x,z]] of outline.entries()){
+      const grain=Math.sin(i*2.7+j*.62);
+      vertices.push(ox+x*sx,y+(j===0?0:.031*grain)+x*.095,oz+z*sz);
+      if(j>0){
+        const a=(j-1)*8+i,b=(j-1)*8+(i+1)%8;
+        triangles.push(a,b+8,b,a,a+8,b+8);
+      }
+    }
+  }
+  vertices.push(.13,.515,.03);
+  const last=8*(rings.length-1),crest=vertices.length/3-1;
+  for(let i=0;i<8;i++)triangles.push(last+i,crest,last+(i+1)%8);
+  const indexed=new T.BufferGeometry();
+  indexed.setAttribute('position',new T.Float32BufferAttribute(vertices,3));indexed.setIndex(triangles);
+  const forms=indexed.toNonIndexed();indexed.dispose();forms.computeVertexNormals();
+  const stone = new T.MeshStandardMaterial({roughness:.91});
+  const mineral=makeExcavationStone();
+  stone.onBeforeCompile=shader=>{
+    shader.uniforms.uGneiss={value:mineral};
+    shader.vertexShader='varying vec3 vBed;\n'+shader.vertexShader;
+    shader.vertexShader=shader.vertexShader.replace('#include <project_vertex>',
+      'vBed=(instanceMatrix*vec4(transformed,1.)).xyz;\n#include <project_vertex>');
+    shader.fragmentShader='uniform sampler2D uGneiss; varying vec3 vBed;\n'+shader.fragmentShader;
+    shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+      vec2 st=vec2(dot(vBed,vec3(.32,.19,-.23)),dot(vBed,vec3(-.17,.37,.14)));
+      vec3 grain=texture2D(uGneiss,st*.42).rgb;
+      float fold=st.y*16.+1.2*sin(st.x*4.)+3.6*grain.b;
+      float quartz=smoothstep(.80,.985,sin(fold))*(.15+.85*grain.r);
+      diffuseColor.rgb *= .67+.54*grain.r+.13*sin(fold*.24)-.25*grain.g;
+      diffuseColor.rgb += quartz * vec3(.10,.12,.12);`);
+  };
+  stone.customProgramCacheKey=()=>'vertice-gneiss';
+  // Three stepped, overlapping beds and their fallen blocks leave the centre of the pass open.
+  const blocks = [
+    [-22,48,6.4,3.2,11,-.49,.08],[-23,53,5.9,6.3,12,-.38,.14],[-25.5,57.5,4.7,10.6,10,-.30,.19],
+    [-29,63,5.4,7.7,9,-.55,.24],[-25.2,69,4.1,4.3,8,-.63,.11],
+    [-14,42,3.1,1.24,5.7,-.36,-.13],[-16.4,44,3.4,1.74,4.1,-.63,.24],[-17.8,46,2.9,2.43,6,-.24,.16],
+    [-16,56,2.1,1.09,3,.54,-.15],[-19,60,3.8,2.5,4.7,-1,.19],[-15.5,67,2.2,1.6,4,.3,-.24],
+    [19,70,6.7,2.9,8,.63,.14],[20,76,4.8,4.3,8.1,.41,.12],[16.7,68.7,2.3,1.3,4,.88,-.13],
+    [-13,45,1.54,.88,2.7,.83,-.25],[-15,50.5,2.37,1.41,2.1,-1.24,.29],[-17.9,52.2,1.45,1.15,2.45,.29,-.23],
+    [-15.1,59.4,1.76,.86,2.94,.61,.34],[-19.4,65.7,2.51,1.55,2.1,-.64,-.16],[-22,71,1.64,1.14,2.4,-.92,.17],
+  ];
+  const mesh=new T.InstancedMesh(forms,stone,blocks.length);
+  blocks.forEach(([side,along,w,h,d,turn,lean],i)=>{
+    const rotation=new T.Quaternion(),center=yard.point(side,along,h/2-.45,rotation,turn);
+    rotation.multiply(new T.Quaternion().setFromAxisAngle(new T.Vector3(0,0,1),lean));
+    mesh.setMatrixAt(i,new T.Matrix4().compose(center,rotation,new T.Vector3(w,h,d)));
+    mesh.setColorAt(i,new T.Color([0x818a91,0x62717a,0x88959c,0x66717a][i%4]));
+    // Three successively narrower supports follow the angled face rather than enclosing the empty space above its toe.
+    for(const [tier,[x,y,z,sx,sy,sz]] of [[0,-.30,0,.85,.46,.82],[.07,.035,.025,.67,.34,.70],[.14,.32,.04,.43,.28,.53]].entries()){
+      const support=new T.Vector3(x*w,y*h,z*d).applyQuaternion(rotation).add(center);
+      yard.regions.addStaticCollider(yard.city,CollisionWorld.makeOrientedBox({
+        id:'plazoleta_'+yard.city+'_gneis_'+i+'_'+tier,center:support,quat:rotation,hx:w*sx/2,hy:h*sy/2,hz:d*sz/2,
+        surface:'concrete',isSolid:true,isClimbableRoof:true,tag:'prop',
+      }));
+    }
+  });
+  mesh.name='Estratos y talud de gneis';mesh.castShadow=mesh.receiveShadow=true;mesh.computeBoundingSphere();yard.group.add(mesh);
 }

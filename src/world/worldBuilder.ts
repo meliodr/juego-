@@ -3,33 +3,36 @@ import { addInteriorFloors } from './interiorFloors';
 import { addTreeGrates } from './treeGrates';
 import { addCentralSideStreets, CENTRAL_LOW_BLOCKS } from './centralSideStreets';
 import { fitStreetBay } from '../graphics/streetBay';
-import { avenuePavement } from '../graphics/avenuePavement';
+import { alignPromenadePavers, avenuePavement } from '../graphics/avenuePavement';
 import { makeFrontage, type FrontageStyle } from '../graphics/frontage';
 import { getProceduralTextures } from '../graphics/textures';
 import { CityId, ColliderTag, RegionId, SurfaceType } from '../types';
 import { CollisionWorld } from './collision';
 import { DestructibleSystem } from './destructibles';
 import { RegionManager } from './regionManager';
-import { buildColossusSites } from './colossusSites';
+import { buildColossusSites, buildRegionalColossusLandmarks } from './colossusSites';
 import { addArenaGenerator } from './portableGenerator';
 import { MapYard } from './mapYard';
+import { addHarborCranes } from './harborCranes';
 import { addHarborFreighter } from './harborFreighter';
 import { buildCityDistricts, type CityDistrictReport } from './cityDistricts';
 import { BuildingInteriors } from './buildingInteriors';
 import { addCityStreetLife } from './cityStreetLife';
 import { buildRockLandmarks } from './rockLandmarks';
 import { buildUrbanExpansion, EXPANSION_CITY_IDS, type UrbanExpansionReport } from './urbanExpansion';
+import { buildSuburbs, type SuburbanDistrict } from './suburbs';
 import { LaserCutBuildings } from './laserCutBuildings';
 import { neighborhoodVehicle } from '../graphics/trafficFleet';
 import { VehicleSystem } from '../gameplay/vehicles';
 import { NpcSystem } from '../gameplay/npcSystem';
 import { EnemySystem } from '../gameplay/enemies';
-import { buildHighways, CENTRAL_AVENUE, PILOT_HIGHWAY } from './roads';
+import { buildHighways, groundedStreetTile, CENTRAL_AVENUE, PILOT_HIGHWAY } from './roads';
 import type { HighwayProfile } from './roads';
 import {
   PLANET_REGIONS,
   RegionDef,
   getRegionDef,
+  footprintGround,
   placeOnSphere,
 } from './planet';
 
@@ -55,6 +58,7 @@ export interface WorldRefs {
   interiors: BuildingInteriors;
   urbanExpansion: UrbanExpansionReport[];
   laserCuts: LaserCutBuildings;
+  suburbs: SuburbanDistrict[];
   centralAvenueMaterials: readonly THREE.MeshStandardMaterial[];
 }
 
@@ -110,7 +114,21 @@ export function buildWorld(
       const quat = new THREE.Quaternion();
       placeOnSphere(f, opts.lx, opts.lyOffset + opts.h * 0.5, opts.lz, pos, quat, opts.localYaw ?? 0);
 
+      if (opts.tag==='road' && regionId==='cumbre_alta') {
+        groundedStreetTile(regions,regionId,opts.id??`${regionId}_b_${++colSeq}`,opts.lx,opts.lz,
+          opts.w,opts.d,opts.localYaw??0,opts.lyOffset+opts.h,opts.mat);
+        return pos;
+      }
+      if (opts.tag==='road' && (regionId==='puerto_delta' || regionId==='bazar_alba')) {
+        // Port decks keep a horizontal berth. Lift only tiles that would penetrate
+        // the shore, preserving the thickness, bollard alignment and original solid IDs.
+        const [,high]=footprintGround(pos,quat,opts.w,opts.d);
+        const adjustment=Math.max(0,high+.095-opts.h*.5);
+        pos.addScaledVector(pos.clone().normalize(),adjustment);
+      }
+
       const m = new THREE.Mesh(new THREE.BoxGeometry(opts.w, opts.h, opts.d), opts.mat);
+      if (opts.mat === pavement.promenade) alignPromenadePavers(m.geometry, opts.lz, opts.lx < 0 ? -1 : 1);
       m.position.copy(pos);
       m.quaternion.copy(quat);
       m.castShadow = opts.castShadow ?? opts.h > 2.5;
@@ -147,13 +165,15 @@ export function buildWorld(
       baseOffset = 0,
       id?: string,
       frontageStyle?: FrontageStyle,
-      entranceSide: 1|-1 = lx>0 ? -1 : 1
+      entranceSide: 1|-1 = lx>0 ? -1 : 1,
+      setback?: { row: number; width: number; depth: number; east: number; south: number },
     ) => {
       // Hollow shell: every section participates in the existing damage/save/streaming system.
       const buildingId = id ?? `${regionId}_shell_${++colSeq}`;
       const nx = Math.max(1, Math.ceil(w / 9)), nz = Math.max(1, Math.ceil(d / 9));
       const ny = Math.max(1, Math.ceil((h + 3.5) / 7));
-      const dx = w / nx, dz = d / nz;
+      const groundPlan = {x: lx, z: lz, width: w, depth: d};
+      const upperPlan = setback ? {x: lx+setback.east, z: lz+setback.south, width: setback.width, depth: setback.depth} : groundPlan;
       const hasShopBays = id?.startsWith('central_pasaje') ?? false;
       const streetRow = hasShopBays ? 7.45 : id?.startsWith('central_barrio_') || id?.includes('_manzana_') ? 6.82 : (h + 3.5) / ny;
       const upperRow = ny > 1 ? (h + 3.5 - streetRow) / (ny - 1) : streetRow;
@@ -166,36 +186,51 @@ export function buildWorld(
         frontage = makeFrontage(style, streetRow);
         frontages.set(finishKey, frontage);
       }
-      const panel = (suffix: string, x: number, y: number, z: number, pw: number, ph: number, pd: number, faceMaterial = mat) =>
-        destructibles.addWallModuleOnFrame(f, regionId, `${buildingId}_${suffix}`, reg.cityId,
-          x, y, z, pw, ph, pd, 0xd8cfc2, 'reinforced_concrete', faceMaterial);
+      const lot=new THREE.Vector3(),rotation=new THREE.Quaternion();
+      placeOnSphere(f,lx,0,lz,lot,rotation);
+      const [,high]=footprintGround(lot,rotation,w+.65,d+.65);
+      const raise=Math.max(0,high+.095);
+      lot.addScaledVector(lot.clone().normalize(),raise);
+      const panel = (suffix: string, x: number, y: number, z: number, pw: number, ph: number, pd: number, faceMaterial = mat) => {
+        const center=new THREE.Vector3(x-lx,y+ph*.5,z-lz).applyQuaternion(rotation).add(lot);
+        destructibles.addWallModuleOnFrame(f,regionId,`${buildingId}_${suffix}`,reg.cityId,x,y,z,pw,ph,pd,
+          0xd8cfc2,'reinforced_concrete',faceMaterial,{position:center,quaternion:rotation});
+      };
       for (let row=0; row<ny; row++) {
         const dy = row === 0 ? streetRow : upperRow;
         const y = row === 0 ? base : base + streetRow + (row - 1) * upperRow;
+        const plan = setback && row>=setback.row ? upperPlan : groundPlan;
+        const dx=plan.width/nx, dz=plan.depth/nz;
+        if (row===setback?.row) {
+          panel('terrace_roof_0_0',lx,y-.36,lz,w+.24,.36,d+.24,frontage?.roof ?? mat);
+        }
         const facade = (column: number, total: number, entrySide: boolean) => {
           if (!frontage) return mat;
-          if (row > 0) return frontage.upper;
+          if (row > 0) return dy < 4.2 ? frontage.singleFloor : frontage.upper;
           if (regionId === 'nova_austral' && id?.includes('_manzana_')) return mat;
           if (!frontageStyle && regionId !== 'central') return mat;
           return entrySide && column === Math.floor(total / 2) ? frontage.door : frontage.display;
         };
         for (let col=0; col<nx; col++) {
-          const x = lx-w/2+(col+0.5)*dx;
-          panel(`front_${row}_${col}`,x,y,lz-d/2,dx,dy,0.65,facade(col,nx,false));
-          panel(`back_${row}_${col}`,x,y,lz+d/2,dx,dy,0.65,facade(col,nx,false));
+          const x = plan.x-plan.width/2+(col+0.5)*dx;
+          panel(`front_${row}_${col}`,x,y,plan.z-plan.depth/2,dx,dy,0.65,facade(col,nx,false));
+          panel(`back_${row}_${col}`,x,y,plan.z+plan.depth/2,dx,dy,0.65,facade(col,nx,false));
         }
         for (let col=0; col<nz; col++) {
-          const z = lz-d/2+(col+0.5)*dz;
-          panel(`left_${row}_${col}`,lx-w/2,y,z,0.65,dy,dz,facade(col,nz,entranceSide===-1));
-          panel(`right_${row}_${col}`,lx+w/2,y,z,0.65,dy,dz,facade(col,nz,entranceSide===1));
+          const z = plan.z-plan.depth/2+(col+0.5)*dz;
+          panel(`left_${row}_${col}`,plan.x-plan.width/2,y,z,0.65,dy,dz,facade(col,nz,entranceSide===-1));
+          panel(`right_${row}_${col}`,plan.x+plan.width/2,y,z,0.65,dy,dz,facade(col,nz,entranceSide===1));
           const side = entranceSide;
           const faceId = `${buildingId}_${side < 0 ? 'left' : 'right'}_${row}_${col}`;
           const item = destructibles.items.get(faceId)!;
           const yaw = side * Math.PI / 2;
-          if (frontageStyle && row === 0 && (hasShopBays || col === Math.floor(nz/2))) {
+          const arcade = regionId==='central' && ((lx===-42 && lz===-20) || (lx===44 && lz===68));
+          if (row===0 && arcade) {
+            destructibles.facadeFittings.attach('arcade',item,yaw,3.34-dy/2,.32,dz/6.4);
+          } else if (frontageStyle && row === 0 && (hasShopBays || col === Math.floor(nz/2))) {
             destructibles.facadeFittings.attach('canopy',item,yaw,3.5 + 2.94 - dy/2,.56,Math.min(1.4,dz/3.9));
           }
-          if (frontage && row > 0 && (style === 'terracotta' || frontageStyle || regionId === 'cumbre_alta') &&
+          if (frontage && row > 0 && (!arcade || row > 1) && (style === 'terracotta' || frontageStyle || regionId === 'cumbre_alta') &&
               (hasShopBays || (row+col)%2 === 0)) {
             destructibles.facadeFittings.attach('balcony',item,yaw,dy * (-.5 + 35/384),.325,Math.min(1.24,dz/6));
           }
@@ -204,8 +239,10 @@ export function buildWorld(
           }
         }
       }
+      const dx=upperPlan.width/nx, dz=upperPlan.depth/nz;
       for (let x=0; x<nx; x++) for (let z=0; z<nz; z++)
-        panel(`roof_${x}_${z}`,lx-w/2+(x+0.5)*dx,baseOffset+h-0.5,lz-d/2+(z+0.5)*dz,dx,0.5,dz,frontage?.cap ?? mat);
+        panel(`roof_${x}_${z}`,upperPlan.x-upperPlan.width/2+(x+.5)*dx,baseOffset+h-.5,
+          upperPlan.z-upperPlan.depth/2+(z+.5)*dz,dx,.5,dz,frontage?.roof ?? mat);
       if (frontage && nx > 1 && nz > 1) {
         for (let z=0;z<nz;z+=Math.max(1,nz-1)) {
           const roof = destructibles.items.get(`${buildingId}_roof_0_${z}`)!;
@@ -213,10 +250,10 @@ export function buildWorld(
         }
       }
       if (buildingId === 'torre_norte' || hasShopBays) {
-        addInteriorFloors(destructibles,reg,buildingId,lx,baseOffset,lz,w,d,h,matConcreteWarm);
+        addInteriorFloors(destructibles,reg,buildingId,lx,baseOffset+raise,lz,w,d,h,matConcreteWarm);
       }
       const center = new THREE.Vector3();
-      placeOnSphere(f,lx,baseOffset+h/2,lz,center);
+      placeOnSphere(f,lx,baseOffset+raise+h/2,lz,center);
       return center;
     };
 
@@ -347,7 +384,7 @@ export function buildWorld(
           const id = part === 1 ? undefined : `central_b_acera_${side}_${z}_${part}`;
           h.addBox({ id, lx: side * 16.5, lyOffset: .04, lz: at, w: 13.15, h: junction ? .14 : .24,
             d: cuts[part] - cuts[part-1] + .05, localYaw: side < 0 ? Math.PI : 0,
-            mat: junction ? pavement.unmarked : pavement.sidewalk, surface: junction ? 'asphalt' : 'concrete', tag: 'road' });
+            mat: junction ? pavement.unmarked : pavement.promenade, surface: junction ? 'asphalt' : 'concrete', tag: 'road' });
         }
       }
     }
@@ -355,22 +392,26 @@ export function buildWorld(
       if (Math.abs(x) < 12) continue;
       const inner = Math.max(23, Math.abs(x) - 18), outer = Math.abs(x) + 18;
       for (const z of [-50, 50]) {
-        // Keep the existing surface height while grounding the exposed edge of the embankment.
-        h.addBox({ lx: Math.sign(x)*(inner + outer)/2, lyOffset: -1.02, lz: z, w: 18, h: 1.2, d: outer - inner,
-          localYaw: Math.PI / 2, mat: pavement.lanes(x, false), surface: 'asphalt', tag: 'road' });
+        groundedStreetTile(regions,'central',`central_b_${++colSeq}`,Math.sign(x)*(inner+outer)/2,z,18,outer-inner,Math.PI/2,
+          .185,pavement.lanes(x,false));
       }
     }
 
     // Torre Norte & Financial Towers
     h.addSkirtedBuilding(-88, -128, 30, 26, 68, matGlassBlue, 0, 'torre_norte');
-    h.addSkirtedBuilding(-42, -92, 26, 26, 56, matGlassBlue);
-    h.addSkirtedBuilding(42, -92, 26, 26, 60, matGlassTeal);
+    h.addSkirtedBuilding(-42, -92, 26, 26, 56, matGlassBlue, 0, undefined, undefined, 1,
+      {row: 3, width: 16, depth: 23, east: -4.2, south: .8});
+    h.addSkirtedBuilding(42, -92, 26, 26, 60, matGlassTeal, 0, undefined, undefined, -1,
+      {row: 6, width: 21, depth: 16, east: -1.7, south: -4.1});
     // Commercial Plaza buildings
-    h.addSkirtedBuilding(42, -20, 24, 26, 28, matConcreteWarm, 0, undefined, 'brick');
+    h.addSkirtedBuilding(42, -20, 24, 26, 28, matConcreteWarm, 0, undefined, 'brick', -1,
+      {row: 2, width: 16, depth: 19, east: 3.4, south: -2.6});
     h.addSkirtedBuilding(-42, -20, 24, 24, 24, matConcreteLight, 0, undefined, 'limestone');
     // Residential District south
-    h.addSkirtedBuilding(44, 68, 26, 26, 36, matTerracotta, 0, undefined, 'terracotta');
-    h.addSkirtedBuilding(-44, 68, 26, 26, 34, matTerracotta, 0, undefined, 'slate');
+    h.addSkirtedBuilding(44, 68, 26, 26, 36, matTerracotta, 0, undefined, 'terracotta', -1,
+      {row: 3, width: 15, depth: 22, east: 4.8, south: -1.3});
+    h.addSkirtedBuilding(-44, 68, 26, 26, 34, matTerracotta, 0, undefined, 'slate', 1,
+      {row: 2, width: 22, depth: 14, east: -1.3, south: 5.3});
 
     // Two street-facing shop houses frame the first crossing. Their individual
     // bays use the same hollow wall modules, IDs and damage model as the block.
@@ -379,7 +420,7 @@ export function buildWorld(
     // The service alley between the retail blocks leads to a second urban frontage.
     h.addSkirtedBuilding(-73, 1, 18, 32, 16.5, matTerracotta, 0, 'central_casa_del_patio', 'terracotta');
     h.addSkirtedBuilding(70, 2.5, 18, 29, 22.5, matConcreteDark, 0, 'central_archivo', 'slate');
-    addCentralSideStreets(regions,pavement.unmarked,pavement.sidewalk);
+    addCentralSideStreets(regions,pavement.unmarked,pavement.sidewalk,matAsphalt);
     for(const [name,x,z,width,depth,height,style,entrance] of CENTRAL_LOW_BLOCKS) {
       h.addSkirtedBuilding(x,z,width,depth,height,matConcreteWarm,0,'central_barrio_'+name,style,entrance);
     }
@@ -402,15 +443,16 @@ export function buildWorld(
     destructibles.addWallModuleOnFrame(h.frame, 'central', 'cen_wall_2', 'central', 63.2, 0.24, -64.5, 5.2, 4.6, 0.9, 0xd8cfc2, 'reinforced_concrete');
     destructibles.addWallModuleOnFrame(h.frame, 'central', 'cen_wall_3', 'central', 68.4, 0.24, -64.5, 5.2, 4.6, 0.9, 0xd8cfc2, 'light_wood');
 
-    const treeLocations: [number, number][] = [];
-    let tSeq = 0;
-    for (let z = 115; z >= -115; z -= 28) {
-      if (Math.abs(z - 50) < 12 || Math.abs(z + 50) < 12) continue;
-      treeLocations.push([-15.5, z], [15.5, z]);
-      destructibles.addTreeOnFrame(h.frame, 'central', `tree_cen_${tSeq++}`, 'central', -15.5, 0.24, z, 1.0, false);
-      destructibles.addTreeOnFrame(h.frame, 'central', `tree_cen_${tSeq++}`, 'central', 15.5, 0.24, z, 1.0, false);
-    }
-    addTreeGrates(regions.getRegion('central'), treeLocations);
+    // Keep the original alternating IDs while following each sidewalk's doors, benches and crossings.
+    const treeLocations = [
+      [-15.9, 116], [15.1, 108], [-15.0, 87], [16.0, 77], [-15.8, 24], [15.4, 31],
+      [-15.2, 6], [15.0, -4], [-15.7, -26], [15.9, -30], [-15.2, -79], [15.2, -72],
+      [-16.0, -102], [15.8, -113],
+    ];
+    const planted = treeLocations.map(([x,z], i) => ({
+      x, z, radius: destructibles.addTreeOnFrame(h.frame, 'central', `tree_cen_${i}`, 'central', x, .24, z),
+    }));
+    addTreeGrates(regions.getRegion('central'), planted);
     destructibles.addStreetPropOnFrame(h.frame, 'central', 'prop_cen_bench1', 'central', 'bench', 20.5, 0.24, 34.4, Math.PI * 0.5);
     destructibles.addStreetPropOnFrame(h.frame, 'central', 'prop_cen_sign1', 'central', 'sign', 12.5, 0.24, 62, 0);
     destructibles.addSharedPropOnFrame(h.frame, 'central', { id: 'cen_crate_light', label: 'Caja ligera', kind: 'crate', cityId: 'central', lx: 24, lyOffset: 0.24, lz: 36, mass: 0.5, permanent: true });
@@ -486,8 +528,8 @@ export function buildWorld(
     h.addSkirtedBuilding(-38, 36, 24, 22, 26, matTerracotta);
 
     destructibles.addWallModuleOnFrame(h.frame, 'cumbre_alta', 'cum_wall_1', 'cumbre_alta', -20, 0.14, -75, 5.2, 4.4, 0.9, 0xd4b698, 'reinforced_concrete');
-    for (let z = -75; z <= 45; z += 30) {
-      destructibles.addTreeOnFrame(h.frame, 'cumbre_alta', `tree_cum_${z}`, 'cumbre_alta', -14, 0.14, z, 1.0, false);
+    for (const [key, x, z] of [[-75,-14,-82],[-45,-18,-51],[-15,-16,-21],[15,-20,13],[45,-15,51]]) {
+      destructibles.addTreeOnFrame(h.frame, 'cumbre_alta', `tree_cum_${key}`, 'cumbre_alta', x, 0.14, z, 1.0, false);
     }
 
     const net = buildCityDistrictNetwork('cumbre_alta', 'cumbre_alta', 56);
@@ -505,18 +547,15 @@ export function buildWorld(
       h.addBox({ lx: x, lyOffset: 0.06, lz: 8, w: 36, h: 0.4, d: 24, mat: matSidewalk, surface: 'concrete', tag: 'road' });
     }
     // Pier jutting into bay (negative local Z goes toward bay)
-    h.addBox({ lx: 0, lyOffset: -1.0, lz: -36, w: 58, h: 2.2, d: 52, mat: matConcreteDark, surface: 'concrete', isClimbableRoof: true, tag: 'road' });
-    for (const cx of [-16, 16]) {
-      h.addBox({ lx: cx, lyOffset: 1.0, lz: -32, w: 7, h: 26, d: 7, mat: new THREE.MeshStandardMaterial({ color: 0xb23b32 }), surface: 'metal', tag: 'building' });
-      h.addBox({ lx: cx, lyOffset: 27, lz: -42, w: 5.5, h: 2.5, d: 36, mat: new THREE.MeshStandardMaterial({ color: 0xb23b32 }), surface: 'metal', isClimbableRoof: true, tag: 'building' });
-    }
+    const pierCenter=h.addBox({ lx: 0, lyOffset: -1.0, lz: -36, w: 58, h: 2.2, d: 52, mat: matConcreteDark, surface: 'concrete', isClimbableRoof: true, tag: 'road' });
+    addHarborCranes(regions,pierCenter,()=>`puerto_delta_b_${++colSeq}`);
     addHarborFreighter(regions, 'norte', -32, -96, 0x435c68);
     addHarborFreighter(regions, 'sur', 36, -112, 0x804d47);
     h.addSkirtedBuilding(48, 38, 28, 20, 22, matGlassTeal);
 
     destructibles.addWallModuleOnFrame(h.frame, 'puerto_delta', 'pue_wall_1', 'puerto_delta', 28, 0.25, 4, 5.2, 4.2, 0.9, 0xe0dad0, 'reinforced_concrete');
-    for (let x = -56; x <= 56; x += 28) {
-      destructibles.addTreeOnFrame(h.frame, 'puerto_delta', `tree_pue_${x}`, 'puerto_delta', x, 0.25, 18, 1.0, true);
+    for (const [key, x, z] of [[-56,-61,18.3],[-28,-38,17.1],[0,-9,18.4],[28,31,16.9],[56,49,17.6]]) {
+      destructibles.addTreeOnFrame(h.frame, 'puerto_delta', `tree_pue_${key}`, 'puerto_delta', x, 0.25, z, 1.0, true);
     }
 
     const net = buildCityDistrictNetwork('puerto_delta', 'puerto_delta', 48);
@@ -568,22 +607,22 @@ export function buildWorld(
     for (let x = -70; x <= 70; x += 35) {
       h.addBox({ lx: x, lyOffset: 0.04, lz: 0, w: 36, h: 0.14, d: 18, mat: matAsphalt, surface: 'asphalt', tag: 'road' });
     }
-    // Twin Research Towers linked by an elevated skybridge!
-    h.addSkirtedBuilding(-34, -22, 22, 22, 34, matGlassBlue);
-    h.addSkirtedBuilding(34, -22, 22, 22, 34, matGlassBlue);
+    // The skybridge meets the full floor plates below the two different terraces.
+    h.addSkirtedBuilding(-34, -22, 22, 22, 37, matGlassBlue, 0, undefined, 'slate', 1,
+      {row: 4, width: 14.6, depth: 17, east: -3.1, south: -1.8});
+    h.addSkirtedBuilding(34, -22, 22, 22, 32, matGlassTeal, 0, undefined, 'limestone', -1,
+      {row: 4, width: 17.8, depth: 13.8, east: 1.8, south: 3.1});
     h.addBox({ lx: 0, lyOffset: 18, lz: -22, w: 48, h: 3.4, d: 8, mat: matConcreteLight, surface: 'concrete', isClimbableRoof: true, tag: 'building' });
-    // Research Domes
-    for (const [dx, dz] of [[-46, 38], [46, 38]]) {
-      h.addSkirtedBuilding(dx, dz, 24, 24, 14, matConcreteLight);
-    }
+    h.addSkirtedBuilding(-46, 38, 24, 24, 16, matConcreteLight, 0, undefined, 'limestone', 1,
+      {row: 2, width: 14.8, depth: 20.4, east: -4.1, south: .9});
+    h.addSkirtedBuilding(46, 38, 24, 24, 12, matConcreteWarm, 0, undefined, 'brick', -1);
     // Student dorms & commercial plaza
     h.addSkirtedBuilding(-46, -68, 26, 20, 26, matTerracotta);
     h.addSkirtedBuilding(46, -68, 26, 20, 24, matConcreteWarm);
 
     destructibles.addWallModuleOnFrame(h.frame, 'vertice_norte', 'ver_wall_1', 'vertice_norte', 20, 0.25, -48, 5.2, 4.4, 0.9, 0x60a5fa, 'reinforced_concrete');
-    for (let i = -2; i <= 2; i++) {
-      if (i === 0) continue;
-      destructibles.addTreeOnFrame(h.frame, 'vertice_norte', `tree_ver_${i}`, 'vertice_norte', i * 16, 0.25, 20, 1.0, false);
+    for (const [key, x, z] of [[-2,-38,18],[-1,-19,24],[1,17,15],[2,32,20]]) {
+      destructibles.addTreeOnFrame(h.frame, 'vertice_norte', `tree_ver_${key}`, 'vertice_norte', x, 0.25, z, 1.0, false);
     }
 
     const net = buildCityDistrictNetwork('vertice_norte', 'vertice_norte', 58);
@@ -614,8 +653,8 @@ export function buildWorld(
 
     destructibles.addWallModuleOnFrame(h.frame, 'bazar_alba', 'baz_wall_1', 'bazar_alba', -16, 0.25, -44, 5.2, 4.2, 0.9, 0xd99b4e, 'light_wood');
     destructibles.addSharedPropOnFrame(h.frame, 'bazar_alba', { id: 'baz_crate_1', label: 'Mercancía de mercado', kind: 'crate', cityId: 'bazar_alba', lx: 18, lyOffset: 0.25, lz: -18, mass: 0.7, permanent: true });
-    for (let z = -55; z <= 55; z += 28) {
-      destructibles.addTreeOnFrame(h.frame, 'bazar_alba', `tree_baz_${z}`, 'bazar_alba', -15, 0.25, z, 1.0, true);
+    for (const [key, x, z] of [[-55,-17,-58],[-27,-14,-24],[1,-21,13],[29,-15,35]]) {
+      destructibles.addTreeOnFrame(h.frame, 'bazar_alba', `tree_baz_${key}`, 'bazar_alba', x, 0.25, z, 1.0, true);
     }
 
     const net = buildCityDistrictNetwork('bazar_alba', 'bazar_alba', 56);
@@ -642,8 +681,8 @@ export function buildWorld(
     h.addSkirtedBuilding(-44, 42, 24, 24, 20, matTerracotta); // Residential south block
 
     destructibles.addWallModuleOnFrame(h.frame, 'estacion_meridiana', 'mer_wall_1', 'estacion_meridiana', 18, 0.25, -18, 5.2, 4.6, 0.9, 0xfb923c, 'heavy_steel');
-    for (let z = -45; z <= 50; z += 30) {
-      destructibles.addTreeOnFrame(h.frame, 'estacion_meridiana', `tree_mer_${z}`, 'estacion_meridiana', 14, 0.25, z, 1.0, false);
+    for (const [key, x, z] of [[-45,16,-49],[-15,13,-24],[15,17,12],[45,15,50]]) {
+      destructibles.addTreeOnFrame(h.frame, 'estacion_meridiana', `tree_mer_${key}`, 'estacion_meridiana', x, 0.25, z, 1.0, false);
     }
 
     const net = buildCityDistrictNetwork('estacion_meridiana', 'estacion_meridiana', 56);
@@ -769,8 +808,9 @@ export function buildWorld(
         side * 10.8, .20, 24 * side, side * Math.PI / 2);
     }
     if (id === 'costa_ambar') {
-      for (const z of [-105, -80, -40, -18, 18, 40, 80, 105]) {
-        destructibles.addTreeOnFrame(frame, id, 'ambar_palmera_' + z, id, 129, 0, z, 1.1, true);
+      for (const [key, x, z] of [[-105,129,-105],[-80,131,-87],[-40,128,-47],[-18,130,-23],
+        [18,129,12],[40,132,37],[80,128,75],[105,130,107]]) {
+        destructibles.addTreeOnFrame(frame, id, 'ambar_palmera_' + key, id, x, 0, z, 1.1, true);
       }
     }
     // A covered stop at the southern gateway has four breakable support columns.
@@ -890,6 +930,8 @@ export function buildWorld(
     }
   };
 
+  const suburbs = buildSuburbs(regions, destructibles, matAsphalt,interiors,npcs);
+  buildRegionalColossusLandmarks(regions);
   return {
     spawnArenaPreset,
     polishCourse,
@@ -899,7 +941,8 @@ export function buildWorld(
     cityDistricts,
     urbanExpansion,
     laserCuts,
-    centralAvenueMaterials: [...pavement.materials.values(), pavement.unmarked, pavement.sidewalk],
+    suburbs,
+    centralAvenueMaterials: [...pavement.materials.values(), pavement.unmarked, pavement.sidewalk, pavement.promenade],
     interiors,
   };
 }

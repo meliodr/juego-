@@ -13,6 +13,8 @@ export class StreetLighting {
   private readonly group = new THREE.Group();
   private readonly lamps: { fixture: DestructibleItem; glow: THREE.Sprite; spot: THREE.Vector4 }[] = [];
   private readonly night = { value: 0 };
+  private readonly wetness = {value:0};
+  private readonly time = {value:0};
   private readonly bulbMaterial: THREE.SpriteMaterial;
 
   constructor(private readonly region: RegionRuntime, destructibles: DestructibleSystem,
@@ -47,13 +49,29 @@ export class StreetLighting {
       material.onBeforeCompile = (shader, renderer) => {
         surfaceShader(shader, renderer);
         shader.uniforms.uAvenueNight = this.night;
+        shader.uniforms.uPavementWet = this.wetness;
+        shader.uniforms.uRainTime = this.time;
         shader.uniforms.uAvenueLamps = spots;
         shader.vertexShader = 'varying vec3 vAvenueWorld;\n' + shader.vertexShader;
         shader.vertexShader = shader.vertexShader.replace('#include <worldpos_vertex>',
           '#include <worldpos_vertex>\nvAvenueWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;');
         shader.fragmentShader = `varying vec3 vAvenueWorld;
-          uniform float uAvenueNight;
+          uniform float uAvenueNight,uPavementWet,uRainTime;
           uniform vec4 uAvenueLamps[${LAMPS.length}];\n` + shader.fragmentShader;
+        shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+          vec3 street=vAvenueWorld;
+          float hollows=.5+.22*sin(dot(street,vec3(.19,.28,.15)))+.15*cos(dot(street,vec3(.37,-.17,.55)))+.09*sin(dot(street,vec3(1.4,.51,.93)));
+          float film=uPavementWet*smoothstep(.12,.80,hollows);
+          diffuseColor.rgb*=1.-film*.42;
+          roughnessFactor=mix(roughnessFactor,.14,film*.95);`);
+        shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+          if(film>.19 && distance(cameraPosition,street)<32.){
+            vec2 local=street.xy+street.z*vec2(.45,-.72);
+            vec2 cell=floor(local*2.7), delta=fract(local*2.7)-.5;
+            float phase=fract(uRainTime*.87+fract(sin(dot(cell,vec2(12.98,78.23)))*4375.54));
+            float ring=(1.-smoothstep(.018,.075,abs(length(delta)-phase*.48)))*(1.-phase);
+            normal=normalize(normal+film*.095*ring*(dFdx(-vViewPosition)*delta.x+dFdy(-vViewPosition)*delta.y));
+          }`);
         shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
           if (uAvenueNight > 0.015) {
             float spill = 0.0;
@@ -68,7 +86,9 @@ export class StreetLighting {
     }
   }
 
-  public update(sunDirection: THREE.Vector3): void {
+  public update(sunDirection: THREE.Vector3,rain=0,dt=0,elapsed=0): void {
+    this.wetness.value=THREE.MathUtils.damp(this.wetness.value,rain,rain>this.wetness.value ? .52 : .095,dt);
+    this.time.value=elapsed;
     const sunlight = sunDirection.dot(this.region.def.centerDir);
     const intensity = 1 - THREE.MathUtils.smoothstep(sunlight, -.20, .10);
     this.night.value = intensity;
@@ -84,6 +104,7 @@ export class StreetLighting {
   public getState() {
     return {
       enabled: this.group.visible && this.region.loaded,
+      wetness: this.wetness.value,
       lamps: this.lamps.map(({ fixture, glow }) => ({
         id: fixture.id, broken: fixture.broken, glowing: this.group.visible && this.region.loaded && glow.visible,
       })),

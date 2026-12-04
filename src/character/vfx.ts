@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getProceduralTextures } from '../graphics/textures';
-import { ImpactParticleBatch } from '../graphics/impactParticles';
+import { ImpactParticleBatch, dustSprite } from '../graphics/impactParticles';
+import { SonicCone } from '../graphics/sonicCone';
 import { FrictionSheath } from '../graphics/frictionSheath';
 import { ExplosionFlashes } from '../graphics/explosionFlash';
 import { GameSettings, HeroId, SurfaceType } from '../types';
@@ -38,6 +39,7 @@ export class VfxManager {
   private readonly normalBatch: ImpactParticleBatch;
   private readonly additiveBatch: ImpactParticleBatch;
   private readonly sheath = new FrictionSheath();
+  private readonly sonic = new SonicCone();
   private readonly flatRingGeometry = new THREE.RingGeometry(.96, 1, 48);
   private readonly airRingGeometry = new THREE.RingGeometry(.86, 1, 48);
   private readonly flashes = new ExplosionFlashes(this.group);
@@ -54,9 +56,9 @@ export class VfxManager {
 
   constructor(scene: THREE.Scene) {
     const softMap = getProceduralTextures().softParticle;
-    this.normalBatch = new ImpactParticleBatch(210, false, softMap);
+    this.normalBatch = new ImpactParticleBatch(210, false, dustSprite());
     this.additiveBatch = new ImpactParticleBatch(210, true, softMap);
-    this.group.add(this.normalBatch.mesh, this.additiveBatch.mesh, this.sheath.mesh);
+    this.group.add(this.normalBatch.mesh, this.additiveBatch.mesh, this.sheath.mesh, this.sonic.mesh);
     scene.add(this.group);
   }
 
@@ -136,7 +138,7 @@ export class VfxManager {
     this.spawnShockwave(point, 5.9, 0xffbc65, true, .26, .27);
     this.spawnParticle({pos:point,vel:this.velocity.copy(this.up).multiplyScalar(2),
       life:.19,startScale:1.35,endScale:5.4,color:0xffd677,opacity:.96,additive:true});
-    const count = this.maxParticles === 70 ? 7 : 12;
+    const count = this.maxParticles <= 70 ? 7 : this.maxParticles <= 140 ? 16 : 22;
     for (let i=0;i<count;i++) {
       const radial=this.tangent((i+Math.random()*.45)*Math.PI*2/count);
       this.spawn.copy(point).addScaledVector(radial,.2+Math.random()*.45);
@@ -148,8 +150,18 @@ export class VfxManager {
         life:.35+Math.random()*.24,startScale:.09,endScale:.025,opacity:1,gravity:-8,additive:true});
       this.velocity.copy(radial).multiplyScalar(1.2+Math.random()*2).addScaledVector(this.up,3+Math.random()*2.8);
       this.spawnParticle({pos:this.spawn,vel:this.velocity,color:i%2===0?0x494341:0x69605c,
-        life:.85+Math.random()*.5,startScale:.32,endScale:3.25,opacity:.54,fadeIn:.27,gravity:.8});
+        life:1.5+Math.random()*1.1,startScale:.38,endScale:3.8+Math.random()*2,opacity:.58,fadeIn:.21,gravity:1.3});
+      if (i % 2 === 0) {
+        this.spawn.copy(point).addScaledVector(radial,.8).addScaledVector(this.up,-.28);
+        this.velocity.copy(radial).multiplyScalar(8+Math.random()*4).addScaledVector(this.up,.9);
+        this.spawnParticle({pos:this.spawn,vel:this.velocity,color:0xb8a893,life:1.1+Math.random()*.65,
+          startScale:.6,endScale:3.6,opacity:.42,fadeIn:.07,gravity:.35});
+      }
     }
+  }
+
+  public updateSonic(dt:number,pos:THREE.Vector3,vel:THREE.Vector3,air:boolean,visible:boolean):boolean {
+    return this.sonic.update(dt,pos,vel,air,visible);
   }
 
   public updateFriction(dt: number, pos: THREE.Vector3, vel: THREE.Vector3, airborne: boolean): void {
@@ -177,7 +189,7 @@ export class VfxManager {
   public placeFriction(position: THREE.Vector3): void { this.sheath.place(position); }
 
   public frictionSnapshot() {
-    return { heat: this.sheath.intensity, contact: this.sheath.contactStrength, visible: this.sheath.mesh.visible,
+    return { sonicCrossings:this.sonic.crossings, cone:this.sonic.mesh.visible, heat: this.sheath.intensity, contact: this.sheath.contactStrength, visible: this.sheath.mesh.visible,
       particles: this.particles.length, limit: this.maxParticles, activeExplosions: this.flashes.active,
       particleDraws: Number(this.normalBatch.mesh.visible) + Number(this.additiveBatch.mesh.visible) };
   }
@@ -235,20 +247,18 @@ export class VfxManager {
     if (heroId === 'H01') {
       // Condensation remains pale behind the warm leading surface.
       if (speedNorm < 0.38) return;
-      const jitter = new THREE.Vector3(
-        (Math.random() - 0.5) * 0.9,
-        (Math.random() - 0.5) * 0.6,
-        (Math.random() - 0.5) * 0.9
-      );
-      this.spawnParticle({
-        pos: pos.clone().add(jitter),
-        vel: vel.clone().multiplyScalar(-0.04),
-        color: 0xeef5fc,
-        life: 0.34,
-        startScale: 0.45 + speedNorm * 0.55,
-        endScale: 2.2 + speedNorm * 1.4,
-        opacity: 0.14 + speedNorm * 0.16,
-      });
+      this.orientToSurface(pos);
+      this.radial.copy(vel).normalize();
+      this.east.crossVectors(this.radial,this.up);
+      if(this.east.lengthSq()<.01) this.east.crossVectors(this.radial,Math.abs(this.radial.y)<.9?this.yAxis:this.xAxis);
+      this.east.normalize();
+      for (const side of [-1,1]) {
+        const spread=side*(.33+speedNorm*.16);
+        this.spawn.copy(pos).addScaledVector(this.east,spread).addScaledVector(this.radial,-.8);
+        this.velocity.copy(vel).multiplyScalar(.075).addScaledVector(this.east,side*.9);
+        this.spawnParticle({pos:this.spawn,vel:this.velocity,streak:this.velocity,color:0xdce8ec,
+          life:.28+speedNorm*.21,startScale:.22,endScale:1.25+speedNorm*.65,opacity:.12+speedNorm*.11});
+      }
     } else {
       // H02 elegant thin emerald filaments in flight maneuvers
       if (speedNorm < 0.12 && Math.random() > 0.35) return;
@@ -319,19 +329,22 @@ export class VfxManager {
   /** Dust burst when breakable wall shatters or heavy prop impacts */
   public emitDustBurst(pos: THREE.Vector3, count = 18, color = 0xc2b8ab): void {
     this.orientToSurface(pos);
-    for (let i = 0; i < count; i++) {
+    const budget = Math.ceil(count * (this.maxParticles <= 70 ? .65 : this.maxParticles > 140 ? 1.32 : 1));
+    for (let i = 0; i < budget; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 2.5 + Math.random() * 8;
       const radial = this.tangent(a);
+      const billow = i % 3 === 0;
       this.spawnParticle({
         pos: this.spawn.copy(pos).addScaledVector(radial, Math.random() * .8).addScaledVector(this.up, Math.random() * .7),
-        vel: this.velocity.copy(radial).multiplyScalar(spd).addScaledVector(this.up, 1.5 + Math.random() * 5),
+        vel: this.velocity.copy(radial).multiplyScalar(spd * (billow ? .38 : 1)).addScaledVector(this.up, billow ? 2.4+Math.random()*2 : .7+Math.random()*2.2),
         color,
-        life: 0.7 + Math.random() * 0.5,
-        startScale: 1.0,
-        endScale: 4.2,
-        opacity: 0.55,
-        gravity: -4,
+        life: (billow ? 1.55 : .72) + Math.random() * .75,
+        startScale: billow ? .7 : .42,
+        endScale: billow ? 4.6+Math.random()*2 : 2.4+Math.random()*1.3,
+        opacity: billow ? .51 : .62,
+        fadeIn: billow ? .14 : .045,
+        gravity: billow ? .2 : -.8,
       });
     }
   }

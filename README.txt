@@ -1,30 +1,33 @@
-IMPACT: BEYOND 0.1.5 · edición web
+IMPACT: BEYOND 0.1.6 · Edición web
 
-Con el ZIP publicado, extrae la carpeta y abre Jugar.cmd con Node.js 22 o 24.
-Para compilar el código usa npm ci, npm run build y npm run preview.
-Esta edición incluye el héroe procedural y el paseo original de Puerto Delta.
+Descarga IMPACT-BEYOND-0.1.6-web.zip desde la página de la versión.
+https://github.com/meliodr/juego-/releases/tag/v0.1.6
 
-Abre http://127.0.0.1:4256/ y pulsa «Explorar las ciudades» para visitar
-Costa Ámbar, Altos de Lumbre, Villa Olivar y Nova Austral. Durante la partida,
-la tecla M abre el atlas y «Viajar» te lleva en vuelo al destino elegido.
+Extrae el ZIP completo. Con Node.js 22 o 24 instalado, abre Jugar.cmd en
+Windows. En macOS o Linux, ejecuta node abrir-juego.cjs en la carpeta extraída
+y abre la dirección que muestra la terminal. Deja esa ventana abierta.
 
-Para atravesar la librería en vuelo, abre http://127.0.0.1:4256/?vuelo=brecha
-y mantén W + Shift. X frena y F5 restaura el barrio.
+«Iniciar partida» empieza a pie en Central. WASD mueve al héroe y el ratón
+orienta la vista. F activa el vuelo, Espacio sube, C baja y X frena. Mantén
+Shift para acelerar y usa E o Q para cambiar entre siete velocidades.
+En el agua, F permite dejar el vuelo y caer para nadar.
 
-Puedes entrar en los vestíbulos y oficinas de Central. Acceso a la recepción:
-http://127.0.0.1:4256/?prueba=interiores (W para acercarte y K para abrir la puerta).
-Puerto Delta: http://127.0.0.1:4256/?prueba=inmersion (C baja, Espacio sube).
-Patio de Carga: http://127.0.0.1:4256/?prueba=patio (Y o K contra el combustible).
+Pulsa M para abrir el atlas. Elige entre 16 destinos o consulta los diez
+lugares de interés. Esc permite guardar y cargar la partida en el navegador.
+G levanta, R empuja y T carga el lanzamiento hasta que sueltas la tecla.
+J golpea y K da un golpe fuerte. El botón derecho apunta e Y dispara el rayo.
 
-En la sierra, pulsa V en vuelo para excavar. Golpes sucesivos sobre el mismo
-punto ensanchan el borde y profundizan el cráter. README.md reúne los demás
-controles, las pruebas y los créditos.
+Añade una de estas rutas al final de la dirección del juego.
 
-Nubes sobre Central       http://127.0.0.1:4256/?vuelo=nubes
-Derribo por impacto       http://127.0.0.1:4256/?prueba=derribo
-Árbol de Bruma            http://127.0.0.1:4256/?prueba=arbol
-Roca de cantera           http://127.0.0.1:4256/?prueba=roca
-Torre del Estuario        http://127.0.0.1:4256/?prueba=corte
-Kaiju de Central          http://127.0.0.1:4256/?coloso=kaiju
+Panadería Alba                 ?prueba=panaderia
+Meteorito                      ?prueba=meteorito
+Caldera de Lumbre              ?prueba=volcan
+Kaiju de Central               ?coloso=kaiju
+Brecha en Costa Ámbar          ?prueba=derribo
+Inmersión en Puerto Delta      ?prueba=inmersion
+Galería en la Meseta del Sur   ?prueba=galeria
 
-E y Q cambian entre los siete niveles. F termina el vuelo. Mantén Y para usar el rayo.
+La edición web incluye el héroe procedural, el paseo original de Puerto Delta
+y dos composiciones originales. La guía del repositorio reúne los controles,
+la compilación desde el código fuente, las pruebas y los créditos.
+https://github.com/meliodr/juego-/blob/v0.1.6/README.md

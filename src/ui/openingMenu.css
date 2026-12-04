@@ -1,0 +1,292 @@
+.opening-screen {
+  --cream: #fff1d8;
+  --amber: #f4ad65;
+  --edge: clamp(22px, 5vw, 96px);
+  padding: 0;
+  display: block;
+  background-color: #0b2029;
+  background-image: linear-gradient(0deg, #07141df7, #07141da3 16%, transparent 44%),
+    linear-gradient(90deg, #07192370, transparent 58%),
+    url('/assets/mundo-vivo/portada.webp');
+  background-size: cover;
+  background-position: center, center, 65% center;
+  backdrop-filter: none;
+  color: var(--cream);
+}
+
+.illustrated-menu {
+  background: linear-gradient(90deg, #071923d9, #07192395), url('/assets/mundo-vivo/portada.webp') 65% center / cover;
+}
+
+.opening-screen .menu-card {
+  display: grid;
+  grid-template-rows: auto minmax(min-content, 1fr) auto;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  overflow: auto;
+  padding: 0 var(--edge) clamp(18px, 3.2vh, 38px);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  scrollbar-width: thin;
+}
+
+.opening-screen button {
+  font-family: inherit;
+  cursor: pointer;
+  color: inherit;
+}
+
+.opening-screen button:focus-visible {
+  outline: 3px solid #ffd391;
+  outline-offset: -3px;
+}
+
+.opening-header, .opening-settings, .opening-version, .scenario-heading, .scenario-paging {
+  display: flex;
+  align-items: center;
+}
+
+.opening-header {
+  justify-content: space-between;
+  min-height: clamp(60px, 9vh, 90px);
+  border-bottom: 1px solid #f6e6ca3d;
+  gap: 12px;
+}
+
+.opening-version {
+  gap: 12px;
+  font: 650 11px/1.3 var(--font-sans);
+  letter-spacing: .11em;
+  text-transform: uppercase;
+}
+
+.opening-version i {
+  width: 12px;
+  height: 18px;
+  background: var(--amber);
+  clip-path: polygon(53% 0, 100% 41%, 44% 100%, 0 62%);
+}
+
+.opening-settings {
+  gap: 3px;
+  padding: 3px;
+  border-radius: 4px;
+  background: #0b1c25d9;
+}
+
+.opening-settings button {
+  border: none;
+  border-radius: 2px;
+  padding: 8px 14px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.opening-settings button:hover { background: #fcecd422; }
+.opening-settings small { margin-left: 4px; color: var(--amber); }
+
+.opening-main {
+  min-width: 0;
+  align-self: center;
+  padding: clamp(24px, 4vh, 64px) 0;
+}
+
+#opening-title {
+  display: table;
+  margin: 0 0 clamp(15px, 3.6vh, 40px);
+  text-transform: uppercase;
+  color: var(--cream);
+}
+
+#opening-title span {
+  display: block;
+  transform: skewX(-7deg);
+  transform-origin: left bottom;
+  font: 900 clamp(75px, min(10.3vw, 15vh), 166px)/.91 Impact, 'Arial Narrow', var(--font-sans);
+  font-synthesis: none;
+  letter-spacing: -.025em;
+}
+
+#opening-title strong {
+  display: block;
+  text-align: right;
+  margin-top: 6px;
+  margin-right: -.32em;
+  color: var(--amber);
+  font: 720 clamp(24px, min(3.5vw, 4.8vh), 52px)/1 var(--font-sans);
+  letter-spacing: .32em;
+}
+
+.opening-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.opening-screen .opening-play {
+  display: flex;
+  gap: 15px;
+  align-items: center;
+  min-width: clamp(202px, 20vw, 285px);
+  padding: 13px 24px;
+  margin-bottom: 5px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--cream);
+  color: #162832;
+  font-size: clamp(16px, 1.35vw, 21px);
+  font-weight: 760;
+}
+
+.opening-play-icon {
+  width: 11px;
+  height: 13px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+}
+
+.opening-screen .opening-play:hover { background: #ffcb8f; }
+
+.opening-link {
+  display: inline-flex;
+  gap: 12px;
+  align-items: center;
+  min-height: 34px;
+  padding: 4px 10px 4px 1px;
+  border: 0;
+  background: transparent;
+  text-shadow: 0 1px 5px #08202c;
+  font-size: clamp(14px, 1.14vw, 18px);
+  font-weight: 600;
+}
+
+.opening-link::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: solid var(--amber);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+
+.opening-link:hover { color: var(--amber); }
+.opening-scenarios { min-width: 0; }
+.scenario-heading { gap: 18px; margin-bottom: 9px; }
+.scenario-heading::after { content: ''; height: 1px; flex: 1; background: #faeed054; }
+.scenario-heading h2 { font-size: clamp(18px, 1.6vw, 24px); letter-spacing: -.035em; }
+.scenario-paging { order: 1; gap: 6px; }
+
+.scenario-paging button {
+  display: grid;
+  place-content: center;
+  width: 34px;
+  height: 30px;
+  border: 1px solid #f6e4c66e;
+  border-radius: 2px;
+  background: #10242bcf;
+  font: 24px/1 Arial, sans-serif;
+}
+
+.scenario-paging button:hover:enabled { color: var(--amber); border-color: var(--amber); }
+.scenario-paging button:disabled { opacity: .45; cursor: default; }
+
+.scenario-list {
+  position: relative;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: clamp(174px, 17.4vw, 268px);
+  gap: clamp(8px, 1.1vw, 18px);
+  overflow: auto hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.scenario-card {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  height: clamp(103px, 15.4vh, 159px);
+  scroll-snap-align: start;
+  border: 1px solid #cbd2cb60;
+  border-radius: 3px;
+  background: #152c38;
+  text-align: left;
+}
+
+.scenario-card img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform .2s ease;
+}
+
+.scenario-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, #091720 0%, #0b1722e0 16%, #101a2677 46%, transparent 78%);
+}
+
+.scenario-caption {
+  position: absolute;
+  z-index: 1;
+  inset: auto 12px 10px;
+  display: grid;
+  gap: 3px;
+  text-shadow: 0 1px 3px #071318;
+}
+
+.scenario-caption small {
+  color: #ffca8c;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+}
+
+.scenario-caption b { font-size: clamp(14px, 1.1vw, 18px); line-height: 1.1; }
+.scenario-card:hover { border-color: var(--amber); }
+.scenario-card:hover img { transform: scale(1.045); }
+.scenario-card:focus-visible::after { box-shadow: inset 0 0 0 3px var(--amber); }
+
+@media (max-aspect-ratio: 4/5) {
+  .opening-screen {
+    background-image: linear-gradient(0deg, #091922 24%, #0b1c25df 40%, transparent 73%),
+      linear-gradient(90deg, #07192368, transparent 65%), url('/assets/mundo-vivo/portada.webp');
+    background-repeat: no-repeat;
+    background-size: cover, cover, auto 66%;
+    background-position: center, center, 83% top;
+  }
+  .opening-main { align-self: end; }
+  .scenario-list { grid-auto-columns: min(50vw, 240px); }
+}
+
+@media (max-width: 540px) {
+  .opening-screen { --edge: 17px; }
+  .opening-header { min-height: 54px; gap: 6px; }
+  .opening-version { gap: 5px; font-size: 9px; }
+  .opening-settings button { padding: 8px 6px; font-size: 12px; }
+}
+
+@media (max-height: 520px) and (min-aspect-ratio: 4/5) {
+  .opening-header { min-height: 43px; }
+  .opening-main { padding: 12px 0; }
+  #opening-title { margin-bottom: 8px; }
+  #opening-title span { font-size: 55px; }
+  #opening-title strong { font-size: 17px; margin-top: 1px; }
+  .opening-actions { flex-direction: row; align-items: center; column-gap: 12px; flex-wrap: wrap; }
+  .opening-screen .opening-play { padding: 8px 13px; min-width: auto; margin: 0; }
+  .scenario-card { height: 86px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scenario-card img { transition: none; }
+}

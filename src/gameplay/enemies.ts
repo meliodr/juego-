@@ -14,6 +14,7 @@ import { VfxManager } from '../character/vfx';
 import { animateColossus, classifyPart, createColossus, disposeColossus, dropArm, isColossusKind,
   updateColossusDebris } from './colossus';
 import type { ColossusKind, ColossusPart, ColossusRig } from './colossus';
+import type { KaijuSpecies } from '../graphics/colossusForms';
 export { isColossusKind };
 export type { ColossusPart };
 
@@ -158,7 +159,8 @@ export class EnemySystem {
     cityId: CityId,
     kind: EnemyKind,
     pos: THREE.Vector3,
-    activityId: string | null = null
+    activityId: string | null = null,
+    species?: KaijuSpecies,
   ): EnemyUnit {
     const grp = new THREE.Group();
     const coreMat = new THREE.MeshStandardMaterial({
@@ -170,7 +172,7 @@ export class EnemySystem {
     const armorPlates: THREE.Object3D[] = [];
     let weaponMesh: THREE.Object3D | null = null;
 
-    const colossus = isColossusKind(kind) ? createColossus(kind, grp, coreMat) : undefined;
+    const colossus = isColossusKind(kind) ? createColossus(kind, grp, coreMat, species) : undefined;
     if (colossus) {
       coreMat.color.setHex(kind === 'kaiju' ? 0x94ffe0 : 0xffca86);
       coreMat.emissive.setHex(colossus.idleEmissive);
@@ -340,17 +342,18 @@ export class EnemySystem {
     return best;
   }
 
-  public findNearestGrabbableEnemy(pos: THREE.Vector3, maxDist: number): EnemyUnit | null {
-    let best: EnemyUnit | null = null;
+  public findNearestGrabbableEnemy(pos: THREE.Vector3, maxDist: number, checkWalls = false) {
+    let best: { enemy: EnemyUnit; distance: number } | null = null;
     let bestD = maxDist;
     for (const e of this.enemies) {
-      if (!e.alive || e.isHeld || e.colossus) continue;
-      const isVulnerable = e.state === 'exposed' || e.state === 'stagger' || e.kind === 'support_unit';
-      if (!isVulnerable) continue;
-      const d = e.position.distanceTo(pos);
+      if (!e.alive || e.isHeld || e.position.distanceToSquared(pos) > (bestD + e.height + e.radius) ** 2) continue;
+      const axis = this._locPt.copy(e.position).addScaledVector(e.up,
+        THREE.MathUtils.clamp(this._delta.subVectors(pos,e.position).dot(e.up), 0, e.height));
+      const d = Math.max(0, axis.distanceTo(pos) - e.radius);
       if (d < bestD) {
+        if (checkWalls && d > .05 && this.collision.raycastSolid(pos, axis, ['npc']).distance < d - .05) continue;
         bestD = d;
-        best = e;
+        best = { enemy: e, distance: d };
       }
     }
     return best;
@@ -403,12 +406,12 @@ export class EnemySystem {
     return e.colossus.arms[part].target.getWorldPosition(new THREE.Vector3());
   }
 
-  public raycastColossus(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): ColossusHit | null {
+  public raycastColossus(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number, ignoreEnemyId?: string): ColossusHit | null {
     const ray = new THREE.Raycaster(origin, dir, 0, maxDist);
     let result: ColossusHit | null = null;
     for (const enemy of this.enemies) {
       const rig = enemy.colossus;
-      if (!enemy.alive || !rig || enemy.position.distanceToSquared(origin) > (maxDist + enemy.height) ** 2) continue;
+      if (!enemy.alive || enemy.isHeld || enemy.id === ignoreEnemyId || !rig || enemy.position.distanceToSquared(origin) > (maxDist + enemy.height) ** 2) continue;
       enemy.mesh.updateWorldMatrix(true, true);
       const hit = ray.intersectObject(rig.skeleton, true).find(h => {
         const p = classifyPart(h.object, rig.skeleton);
@@ -448,7 +451,7 @@ export class EnemySystem {
     rig.fragments.length = 0;
     for (const side of ['leftArm', 'rightArm'] as const) {
       const limb = rig.arms[side];
-      rig.skeleton.add(limb.joint);
+      limb.mount.add(limb.joint);
       limb.joint.position.copy(limb.rest);
       limb.joint.rotation.set(0, 0, 0);
       limb.joint.scale.setScalar(1);
@@ -472,7 +475,7 @@ export class EnemySystem {
     damage: number,
     knockback: THREE.Vector3,
     attackId: string,
-    opts?: { isHeavy?: boolean; isThrownObject?: boolean; hitFromDir?: THREE.Vector3 }
+    opts?: { isHeavy?: boolean; isThrownObject?: boolean; hitFromDir?: THREE.Vector3; directHeroStrike?: boolean }
   ): boolean {
     if (!e.alive) return false;
     if (e.appliedAttacks.has(attackId)) return false;
@@ -488,7 +491,7 @@ export class EnemySystem {
         e.state = 'exposed';
         e.stateTimer = .8;
       }
-      e.hp = Math.max(0, e.hp - damage);
+      e.hp = opts?.directHeroStrike ? 0 : Math.max(0, e.hp - damage);
       e.hitFlashTimer = .14;
       if (e.hp === 0) {
         e.alive = false;
@@ -503,6 +506,7 @@ export class EnemySystem {
 
     if (
       e.kind === 'rival_flyer' &&
+      !opts?.directHeroStrike &&
       !opts?.isThrownObject &&
       !opts?.isHeavy &&
       e.state !== 'exposed' &&
@@ -542,7 +546,7 @@ export class EnemySystem {
       }
     }
 
-    e.hp = Math.max(0, e.hp - finalDmg);
+    e.hp = opts?.directHeroStrike ? 0 : Math.max(0, e.hp - finalDmg);
     e.hitFlashTimer = 0.16;
     e.velocity.add(knockback);
 
@@ -581,7 +585,8 @@ export class EnemySystem {
     damage: number,
     knockSpeed: number,
     attackId: string,
-    isHeavy = false
+    isHeavy = false,
+    directHeroStrike = false
   ): number {
     let hits = 0;
     for (const e of this.enemies) {
@@ -590,7 +595,7 @@ export class EnemySystem {
         const start = pos.clone().addScaledVector(dir, -1.9);
         const contact = this.raycastColossus(start, dir, radius + 2.0);
         if (contact?.enemy === e && this.collision.raycastSolid(start, contact.point, ['npc']).distance >= contact.distance - .25
-          && this.applyDamage(e, damage, dir.clone().multiplyScalar(knockSpeed), attackId, {isHeavy})) hits++;
+          && this.applyDamage(e, damage, dir.clone().multiplyScalar(knockSpeed), attackId, {isHeavy, directHeroStrike})) hits++;
         continue;
       }
       const eCenter = e.position.clone().addScaledVector(e.up, e.kind === 'robot_heavy' ? 1.1 : 0);
@@ -605,7 +610,7 @@ export class EnemySystem {
           const radUp = kb.dot(e.up);
           if (radUp < 4.2) kb.addScaledVector(e.up, 4.2 - radUp);
         }
-        if (this.applyDamage(e, damage, kb, attackId, { isHeavy, hitFromDir: pushDir })) hits++;
+        if (this.applyDamage(e, damage, kb, attackId, { isHeavy, hitFromDir: pushDir, directHeroStrike })) hits++;
       }
     }
     return hits;
@@ -635,7 +640,7 @@ export class EnemySystem {
         let first: ColossusHit | null = null;
         for (const offset of offsets) {
           const origin = start.clone().add(offset);
-          const contact = this.raycastColossus(origin, dir, first?.distance ?? start.distanceTo(pos) + radius);
+          const contact = this.raycastColossus(origin, dir, first?.distance ?? start.distanceTo(pos) + radius, sourceEnemyId);
           if (contact?.enemy !== e) continue;
           if (this.collision.raycastSolid(origin,contact.point,['npc'],selfColliderId ? [selfColliderId] : []).distance < contact.distance - .06) continue;
           first = contact;
@@ -678,7 +683,7 @@ export class EnemySystem {
     e.isHeld = false;
     e.wasThrown = thrown;
     e.throwAttackId=thrown?(e.throwAttackId??`enemy_throw_${e.id}_${performance.now()}`):undefined;
-    e.state = thrown ? 'stagger' : 'recover';
+    e.state = thrown || e.colossus ? 'stagger' : 'recover';
     e.stateTimer = thrown ? 1.1 : 0.45;
     e.velocity.copy(vel);
   }
@@ -686,6 +691,8 @@ export class EnemySystem {
   public getStateLabel(e: EnemyUnit): string {
     if (e.colossus) {
       if (!e.alive) return 'Derrotado';
+      if (e.isHeld) return 'Levantado';
+      if (e.state === 'stagger') return e.wasThrown ? 'Lanzado' : 'Desequilibrado';
       if (e.state === 'telegraph') return e.colossus.lastAttack === 'stomp' ? 'Prepara un pisotón' : 'Cargando pulso';
       if (e.state === 'exposed') return 'Vulnerable';
       if (!e.colossus.arms.leftArm.attached && !e.colossus.arms.rightArm.attached) return 'Sin brazos';
@@ -948,6 +955,12 @@ export class EnemySystem {
     if (!e.alive) {
       if (rig.deathTime >= 8) return;
       const before = rig.deathTime;
+      e.velocity.addScaledVector(e.up,-GAMEPLAY_CONFIG.physics.gravity * dt);
+      const impact = this.collision.sweepMove(e.position,this._delta.copy(e.velocity).multiplyScalar(dt),e.radius,e.height);
+      e.position.copy(impact.position);
+      getUpAt(e.position,e.up);
+      if (impact.hitGround || impact.hitSolid) e.velocity.set(0,0,0);
+      e.mesh.position.copy(e.position);
       rig.deathTime += dt;
       const fall = THREE.MathUtils.smootherstep(rig.deathTime, .16, 2.1);
       rig.skeleton.rotation.z = fall * (e.kind === 'kaiju' ? -1.43 : 1.46);
@@ -965,16 +978,59 @@ export class EnemySystem {
       }
       return;
     }
+    if (e.isHeld) {
+      animateColossus(rig, dt, 0, 0, 0, 0, true);
+      return;
+    }
+    if (e.state === 'stagger') {
+      const from = this._feet.copy(e.position);
+      e.velocity.addScaledVector(e.up, -GAMEPLAY_CONFIG.physics.gravity * dt);
+      const speed = e.velocity.length();
+      const hit = this.collision.sweepMove(e.position, this._delta.copy(e.velocity).multiplyScalar(dt), e.radius, e.height);
+      e.position.copy(hit.position);
+      getUpAt(e.position,e.up);
+      if (e.wasThrown && e.throwAttackId) {
+        this.checkProjectileHit(e.position,e.velocity,e.radius,e.throwAttackId,12,from,undefined,e.id);
+        if (hit.firstSolid && speed > 10) this.destructibles.applyImpactDamage({
+          source: 'player', pos: hit.firstSolid.point, dir: e.velocity.clone().normalize(),
+          radius: e.radius, speed, force: speed * 2.4, attackId: e.throwAttackId
+        }, hit.firstSolid.colliderId ?? undefined);
+      }
+      if (hit.hitSolid || hit.hitGround) {
+        const inward = e.velocity.dot(hit.normal);
+        if (inward < 0) e.velocity.addScaledVector(hit.normal, -inward);
+      }
+      if (hit.hitGround) {
+        e.velocity.multiplyScalar(Math.exp(-3.4 * dt));
+        if (e.wasThrown && speed > 8) {
+          this.vfx.emitDustBurst(e.position, 22);
+          this.vfx.spawnShockwave(e.position, e.radius * 2.7, 0xbba182, true, .45);
+        }
+        e.wasThrown = false;
+        if (e.velocity.lengthSq() < 1) {
+          e.state = 'recover';
+          e.stateTimer = .85;
+          e.throwAttackId = undefined;
+        }
+      }
+      e.mesh.position.copy(e.position);
+      this.orientMesh(e.mesh,e.up,e.forward);
+      animateColossus(rig,dt,0,0);
+      return;
+    }
     const dist = e.position.distanceTo(player);
     if (dist > 230) return;
     const beast = rig.kind === 'kaiju';
     const dir = player.clone().sub(e.position).projectOnPlane(e.up);
     const groundDistance = dir.length();
+    let gazeYaw=0;
     if (groundDistance > .2) {
       dir.normalize();
       const signedAngle = Math.atan2(new THREE.Vector3().crossVectors(e.forward, dir).dot(e.up), e.forward.dot(dir));
       const turn = dt * (e.state === 'telegraph' ? .76 : 1.65);
-      e.forward.applyAxisAngle(e.up, THREE.MathUtils.clamp(signedAngle, -turn, turn)).projectOnPlane(e.up).normalize();
+      const bodyTurn=THREE.MathUtils.clamp(signedAngle,-turn,turn);
+      gazeYaw=signedAngle-bodyTurn;
+      e.forward.applyAxisAngle(e.up,bodyTurn).projectOnPlane(e.up).normalize();
       this.orientMesh(e.mesh, e.up, e.forward);
     }
     e.attackCooldown = Math.max(0, e.attackCooldown - dt);
@@ -996,7 +1052,7 @@ export class EnemySystem {
         }
         this.onSound?.('hit');
       } else if (canFire) {
-        const source = beast ? e.mesh.localToWorld(new THREE.Vector3(0, 19.6, 7.8).multiplyScalar(rig.skeleton.scale.x))
+        const source = rig.head ? rig.head.breath.getWorldPosition(new THREE.Vector3())
           : this.colossusAimPoint(e, rig.arms.rightArm.attached ? 'rightArm' : 'leftArm').addScaledVector(e.forward, 3.4);
         const velocity = player.clone().addScaledVector(getUpAt(player), 1.05).sub(source).normalize().multiplyScalar(beast ? 30 : 39);
         const mesh = new THREE.Mesh(new THREE.IcosahedronGeometry(beast ? 1.0 : .66, 1),
@@ -1024,12 +1080,14 @@ export class EnemySystem {
     e.velocity.lerp(dir.multiplyScalar(movement), Math.min(1, dt * 4));
     const delta = e.velocity.clone().multiplyScalar(dt).addScaledVector(e.up, -3 * dt);
     const hit = this.collision.sweepMove(e.position, delta, e.radius, e.height);
+    const groundSpeed=beast&&dt>0 ? Math.max(0,this._delta.copy(hit.position).sub(e.position).dot(e.forward)/dt) : movement;
     e.position.copy(hit.position);
     getUpAt(e.position, e.up);
     e.mesh.position.copy(e.position);
     e.coreMat.emissive.setHex(e.hitFlashTimer > 0 ? 0xffffff : e.state === 'telegraph' ? 0xff483c : rig.idleEmissive);
     e.coreMat.emissiveIntensity = e.state === 'telegraph' ? 1.6 + 2.3 * (1 - e.stateTimer / windTime) : 1.35;
-    animateColossus(rig, dt, movement, e.state === 'telegraph' ? 1 - e.stateTimer / windTime : 0);
+    const gazePitch=beast ? Math.atan2(e.height*.77-feetDelta,Math.max(1,groundDistance))*.66 : 0;
+    animateColossus(rig, dt, groundSpeed, e.state === 'telegraph' ? 1 - e.stateTimer / windTime : 0,gazeYaw,gazePitch);
   }
 
   private executeEnemyAttack(

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { RegionId } from '../types';
 import { CollisionWorld } from './collision';
+import type { RegionManager } from './regionManager';
 import { HIGHWAY_LINKS, PLANET_RADIUS, SEA_LEVEL, getPlanetElevation, getRegionDef, placeOnSphere } from './planet';
 
 const STATION_STEP_M = 6;
@@ -253,22 +254,69 @@ export function makeHighwayGeometry(profile: HighwayProfile): THREE.BufferGeomet
 
 export function makeHighwayCollider(profile: HighwayProfile, i: number) {
   const a = profile.stations[i], b = profile.stations[i + 1];
-  const forward = b.center.clone().sub(a.center).normalize();
-  const right = a.right.clone().sub(a.left).add(b.right.clone().sub(b.left)).normalize();
+  return makeRoadCell(`hwy_${profile.id}_${i}`, a.left, a.right, b.left, b.right);
+}
+
+/** Use precisely the same two triangles for pedestrian/vehicle support and the rendered pavement. */
+export function makeRoadCell(id: string, a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3) {
+  const forward = c.clone().sub(a).add(d).sub(b).normalize();
+  const right = b.clone().sub(a).add(d).sub(c).normalize();
   const normal = forward.clone().cross(right).normalize();
   right.crossVectors(normal, forward).normalize();
   const quat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, normal, forward));
-  const origin = a.center.clone().lerp(b.center, 0.5);
-  const roadTop = [a.left, a.right, b.left, b.right] as const;
+  const roadTop = [a,b,c,d] as const;
+  const origin = a.clone().add(b).add(c).add(d).multiplyScalar(.25);
   const inverse = quat.clone().invert();
   const bounds = new THREE.Box3();
   for (const point of roadTop) bounds.expandByPoint(point.clone().sub(origin).applyQuaternion(inverse));
   bounds.min.y -= ROAD_DEPTH_M;
   const size = bounds.getSize(new THREE.Vector3());
   const center = bounds.getCenter(new THREE.Vector3()).applyQuaternion(quat).add(origin);
-  return CollisionWorld.makeOrientedBox({ id: `hwy_${profile.id}_${i}`, center, quat,
+  return CollisionWorld.makeOrientedBox({ id, center, quat,
     hx: size.x * 0.5 + 0.035, hy: size.y * 0.5, hz: size.z * 0.5 + 0.02, roadTop, roadThickness: ROAD_DEPTH_M,
     surface: 'asphalt', isSolid: true, isClimbableRoof: true, tag: 'road' });
+}
+
+/** Raise adjoining vertices together where a hillcrest crosses the interior of a paved quad. */
+export function clearTerrainUnderPaving(a:THREE.Vector3,b:THREE.Vector3,c:THREE.Vector3,d:THREE.Vector3,minimum=.12) {
+  const probe=new THREE.Vector3(),nx=Math.ceil(a.distanceTo(b)/.7),nz=Math.ceil(a.distanceTo(c)/.7);
+  let lift=0;
+  for(let ix=0;ix<=nx;ix++)for(let iz=0;iz<=nz;iz++) {
+    const u=ix/nx,t=iz/nz;
+    if(u+t<=1)probe.copy(a).multiplyScalar(1-u-t).addScaledVector(b,u).addScaledVector(c,t);
+    else probe.copy(d).multiplyScalar(u+t-1).addScaledVector(b,1-t).addScaledVector(c,1-u);
+    const radius=probe.length();
+    lift=Math.max(lift,PLANET_RADIUS+getPlanetElevation(probe.normalize())+minimum-radius);
+  }
+  if(lift>0)for(const p of [a,b,c,d]) p.setLength(p.length()+lift);
+}
+
+/** Grade municipal pavement against the terrain while preserving its original lane-marking UVs. */
+export function groundedStreetTile(regions:RegionManager, regionId:RegionId,id:string, x:number,z:number,width:number,depth:number,yaw:number,
+    top:number,mat:THREE.Material) {
+  const region=regions.getRegion(regionId), nx=Math.ceil(width/3.5), nz=Math.ceil(depth/3.5);
+  const geometry=new THREE.PlaneGeometry(width,depth,nx,nz);
+  const attr=geometry.attributes.position, pts:THREE.Vector3[]=[];
+  for(let i=0;i<attr.count;i++) {
+    const p=new THREE.Vector3();
+    const dx=attr.getX(i),dz=-attr.getY(i);
+    placeOnSphere(region.def.frame,x+dx*Math.cos(yaw)+dz*Math.sin(yaw),top,z+dz*Math.cos(yaw)-dx*Math.sin(yaw),p);
+    attr.setXYZ(i,p.x,p.y,p.z);pts.push(p);
+  }
+  if(regionId==='cumbre_alta') {
+    for(let j=0;j<nz;j++)for(let i=0;i<nx;i++) {
+      const k=j*(nx+1)+i;
+      clearTerrainUnderPaving(pts[k],pts[k+1],pts[k+nx+1],pts[k+nx+2],.20);
+    }
+    pts.forEach((p,i)=>attr.setXYZ(i,p.x,p.y,p.z));
+  }
+  for(let j=0;j<nz;j++) for(let i=0;i<nx;i++) {
+    const k=j*(nx+1)+i;
+    regions.addStaticCollider(regionId,makeRoadCell(k===0?id:id+'_celda_'+k,
+      pts[k],pts[k+1],pts[k+nx+1],pts[k+nx+2]));
+  }
+  geometry.computeVertexNormals();
+  const mesh=new THREE.Mesh(geometry,mat);mesh.receiveShadow=true;region.group.add(mesh);
 }
 
 export function buildHighways(group: THREE.Group, collision: CollisionWorld,

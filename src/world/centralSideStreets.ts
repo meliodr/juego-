@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CollisionWorld } from './collision';
-import { placeOnSphere } from './planet';
+import { PLANET_RADIUS, placeOnSphere } from './planet';
+import { getHighwayProfiles, makeRoadCell } from './roads';
 import type { RegionManager } from './regionManager';
 import type { FrontageStyle } from '../graphics/frontage';
 
@@ -33,31 +34,14 @@ const walks: readonly [number,number,number,number][] = [
 ];
 
 /** Scale the streets to the sphere with short, grounded, physically walkable paving tiles. */
-export function addCentralSideStreets(regions: RegionManager, asphalt: THREE.Material, paving: THREE.Material) {
+export function addCentralSideStreets(regions: RegionManager, asphalt: THREE.Material, paving: THREE.Material, highway:THREE.Material) {
   const region=regions.getRegion('central');
-  const frame=region.def.frame, surfaces=[asphalt,paving];
-  const geometry: THREE.BufferGeometry[][]=[[],[]];
-  const links = [-132,134].map(x=>{
-    const probe=new THREE.Vector3();placeOnSphere(frame,x,.2,-53,probe);
-    const street=region.staticColliders.find(b=>{
-      if(b.tag!=='road'||b.surface!=='asphalt') return false;
-      const point=probe.clone().sub(b.origin).applyQuaternion(b.invQuat);
-      return Math.abs(point.x)<b.maxX && Math.abs(point.z)<b.maxZ;
-    });
-    if(!street) throw Error('Falta el cruce de Central en x='+x);
-    return street;
-  });
+  const frame=region.def.frame, surfaces=[asphalt,paving,highway];
+  const geometry: THREE.BufferGeometry[][]=[[],[],[]];
   function surfacePoint(x:number,z:number,sidewalk:boolean) {
     const p=new THREE.Vector3();
-    placeOnSphere(frame,x,sidewalk?.25:.15,z,p);
-    if(z < -79) return p;
-    // The long cross street uses the tangent plane of its own slab. The branch blends
-    // to that exact sloping plane over 18 m, including at both edges of its mouth.
-    const b=links[x<0?0:1], up=p.clone().normalize();
-    const local=p.clone().sub(b.origin).applyQuaternion(b.invQuat);
-    const radial=up.clone().applyQuaternion(b.invQuat);
-    const lift=(b.maxY-local.y)/radial.y + (sidewalk?.105:.006);
-    return p.addScaledVector(up,lift*THREE.MathUtils.smoothstep(z,-79,-60.5));
+    placeOnSphere(frame,x,sidewalk?.265:.185,z,p);
+    return p;
   }
   function rectangle(id:string, x0:number,x1:number,z0:number,z1:number,sidewalk:boolean) {
     const width=x1-x0, depth=z1-z0, nx=Math.ceil(width/7), nz=Math.ceil(depth/7);
@@ -80,11 +64,50 @@ export function addCentralSideStreets(regions: RegionManager, asphalt: THREE.Mat
     }
   }
   for(const s of CENTRAL_SIDE_STREETS) rectangle(s.name,s.x0,s.x1,s.z0,s.z1,false);
+  // Two older radial highways formerly stopped in the grass. Their coordinates and IDs
+  // remain stable. Short urban approaches splice their actual deck edges into the historic streets.
+  const highwayLinks = [
+    {to:'forja_sur', path:[[-105,108],[-92,108],[-82,110],[-75,115],[-74.8,122],[-77.8,129.8]]},
+    {to:'cumbre_alta', path:[[-138,-50],[-138,-39],[-139,-31],[-143,-25.2],[-149,-22.4]]},
+  ];
+  for(const {to,path} of highwayLinks) {
+    const end=getHighwayProfiles().find(p=>p.from==='central'&&p.to===to)!.stations[0];
+    const scale=PLANET_RADIUS/end.center.dot(frame.up);
+    const points=path.map(([x,z])=>new THREE.Vector3(x,0,z));
+    points.push(new THREE.Vector3(end.center.dot(frame.right)*scale,0,end.center.dot(frame.forward)*scale));
+    const curve=new THREE.CatmullRomCurve3(points,false,'centripetal');
+    const slices=Math.ceil(curve.getLength()/3), verts:number[]=[], uv:number[]=[], ix:number[]=[];
+    const edges:THREE.Vector3[][]=[];
+    for(let i=0;i<=slices;i++) {
+      const t=i/slices,center=curve.getPointAt(t),axis=curve.getTangentAt(t);
+      const radius=THREE.MathUtils.lerp(4,7.5,THREE.MathUtils.smoothstep(t,.42,1));
+      const edge=[-1,1].map((sign,k)=>{
+        const p=surfacePoint(center.x+axis.z*radius*sign,center.z-axis.x*radius*sign,false);
+        // Edge and crown meet the original highway without a bump or a height seam.
+        if(i===slices) p.copy(k ? end.right : end.left);
+        else if(t>.65) {
+          const level=THREE.MathUtils.lerp(p.length(),(k?end.right:end.left).length(),THREE.MathUtils.smoothstep(t,.65,1));
+          p.setLength(level);
+        }
+        verts.push(p.x,p.y,p.z);uv.push(k,(t-1)*curve.getLength()/28);
+        return p;
+      });
+      edges.push(edge);
+      if(i) {
+        const [a,b]=edges[i-1],[c,d]=edge,v=(i-1)*2;
+        ix.push(v,v+2,v+1,v+2,v+3,v+1);
+        regions.addStaticCollider('central',makeRoadCell('central_barrio_empalme_'+to+'_'+i,a,b,c,d));
+      }
+    }
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+    g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(ix);g.computeVertexNormals();
+    geometry[2].push(g);
+  }
   walks.forEach((r,i)=>rectangle('acera_'+i,...r,true));
   geometry.forEach((parts,i)=>{
     const mesh=new THREE.Mesh(mergeGeometries(parts),surfaces[i]);
     parts.forEach(g=>g.dispose());
-    mesh.name=i?'Aceras del barrio':'Calles del barrio';
+    mesh.name=['Calles del barrio','Aceras del barrio','Accesos a la carretera'][i];
     mesh.receiveShadow=true;
     region.group.add(mesh);
   });

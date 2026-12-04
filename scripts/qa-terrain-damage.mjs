@@ -83,8 +83,8 @@ for (let i = 0; i < 14; i++) {
 }
 const repeated = terrainDamage.capture().craters;
 assert.equal(repeated.length, 1);
-assert(repeated[0].radius > first.radius && repeated[0].radius <= 22);
-assert(repeated[0].depth > first.depth && repeated[0].depth <= 9.5);
+assert(repeated[0].radius > 22 && repeated[0].radius === module.exports.MAX_CRATER_RADIUS);
+assert(repeated[0].depth > 9.5 && repeated[0].depth === module.exports.MAX_CRATER_DEPTH);
 const legacy = structuredClone(save);
 delete legacy.craters[0].phase;
 terrainDamage.restore(legacy);
@@ -94,8 +94,27 @@ assert.equal(excavation.length, 14, 'Solo los impactos deben expulsar fragmentos
 terrainDamage.restore({ craters: [null], tunnels: [{ up: [] }] });
 assert.deepEqual(terrainDamage.getStats(), { craters: 0, tunnels: 0 });
 
+const surfaceDir = latLonToDir(24,-44);
+const originalFloor = surfaceDir.clone().multiplyScalar(PLANET_RADIUS + getPlanetElevation(surfaceDir));
+const east = new THREE.Vector3(0,1,0).cross(surfaceDir).normalize();
+const drilling = east.clone().negate().addScaledVector(surfaceDir,-.78).normalize().multiplyScalar(126);
+const advance = drilling.clone().multiplyScalar(1/60);
+assert(terrainDamage.tryBore(originalFloor,advance,drilling),'entrada oblicua en tierra firme');
+const blindSave = terrainDamage.capture(), blind = blindSave.tunnels[0];
+const at = along => new THREE.Vector3().fromArray(blind.up).multiplyScalar(Math.cos(along/blind.baseRadius))
+  .addScaledVector(new THREE.Vector3().fromArray(blind.forward),Math.sin(along/blind.baseRadius))
+  .multiplyScalar(blind.baseRadius+along*blind.slope);
+const tip = at(blind.end), bedrockDepth = PLANET_RADIUS + getPlanetElevation(tip.clone().normalize()) - tip.length();
+assert(bedrockDepth > blind.radius + 3 && bedrockDepth < module.exports.MAX_BORE_DEPTH);
+const segment = (a,b) => collision.sweepMove(a,b.clone().sub(a),.4,1.85);
+assert(!segment(at(6),at(blind.end-2)).hitSolid,'galería transitable hasta el fondo');
+assert(segment(at(blind.end-2),at(blind.end+3)).hitSolid,'la cápsula se detiene contra roca al fondo');
+terrainDamage.clear();
+terrainDamage.restore(blindSave);
+assert(!segment(at(blind.end-3),at(5)).hitSolid,'la galería persiste y se puede recorrer en sentido inverso');
+
 const result = { first, repeated: repeated[0], entranceLatitude: enter, exitLatitude: leave, maximumRockAboveM: deepest, craterDepthM: raw - newFloor,
-  tunnelFloorFromFlightM: center.length() - floor.radius, terrainFacesRestored: mesh.geometry.drawRange.count / 3 };
+  tunnelFloorFromFlightM: center.length() - floor.radius, blindLength:blind.end-blind.start, bedrockDepth };
 fs.mkdirSync('output/destruccion', { recursive: true });
 fs.writeFileSync('output/destruccion/terreno.json', JSON.stringify(result, null, 2));
 console.log(result);

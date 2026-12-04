@@ -49,3 +49,26 @@ export function sampleOceanDepression(dir: Vector3, depth: number): number {
   const trench = Math.pow(0.5 + 0.5 * Math.sin(dir.x * 19 + dir.z * 14 + dir.y * 9), 5);
   return slope * (44 + 29 * basin + 23 * trench);
 }
+
+// Weathered shoulders on the inland side of Bruma and the southern badlands.
+// Each pair leaves a lower, curving saddle that can be crossed on foot.
+const foothills = [[11.4,16.4,139,96,13],[-12.1,106.8,188,128,21]].map(([lat,lon,length,width,height])=>{
+  const phi=MathUtils.degToRad(lat), theta=MathUtils.degToRad(lon);
+  const center=new Vector3(Math.cos(phi)*Math.sin(theta),Math.sin(phi),Math.cos(phi)*Math.cos(theta));
+  const east=new Vector3(Math.cos(theta),0,-Math.sin(theta));
+  return {center,east,north:center.clone().cross(east),length,width,height};
+});
+
+export function foothillRise(dir:Vector3,radius:number):number {
+  let rise=0;
+  for (const hill of foothills) {
+    if (dir.dot(hill.center)<.97) continue;
+    const x=dir.dot(hill.east)*radius/hill.length, y=dir.dot(hill.north)*radius/hill.width;
+    const fade=1-MathUtils.smoothstep(Math.hypot(x,y),.42,1);
+    if (!fade) continue;
+    const winding=y+.31*Math.sin(x*3.8);
+    const shoulder=(offset:number,width:number)=>Math.exp(-((winding-offset)**2)/width);
+    rise+=hill.height*fade*(shoulder(.34,.063)+.67*shoulder(-.47,.10));
+  }
+  return rise;
+}

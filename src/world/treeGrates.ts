@@ -3,7 +3,7 @@ import { placeOnSphere } from './planet';
 import type { RegionRuntime } from './regionManager';
 
 /** Flush with the actual tangent pavement slab, including its height above terrain. */
-export function addTreeGrates(region: RegionRuntime, locations: [number, number][]) {
+export function addTreeGrates(region: RegionRuntime, locations: {x:number; z:number; radius:number}[]) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 192;
   const ctx = canvas.getContext('2d')!;
@@ -27,7 +27,7 @@ export function addTreeGrates(region: RegionRuntime, locations: [number, number]
       polygonOffsetUnits:-1}), locations.length);
   const transform = new THREE.Object3D();
   let placed = 0;
-  for (const [x,z] of locations) {
+  for (const {x,z,radius} of locations) {
     const point = new THREE.Vector3();
     placeOnSphere(region.def.frame, x, 0, z, point);
     const up = point.clone().normalize();
@@ -45,6 +45,7 @@ export function addTreeGrates(region: RegionRuntime, locations: [number, number]
     }
     if (!Number.isFinite(top)) continue;
     transform.position.copy(point).addScaledVector(up,top+.008);
+    transform.scale.setScalar(Math.max(.80, radius / .38));
     transform.updateMatrix();
     mesh.setMatrixAt(placed++,transform.matrix);
   }

@@ -2,6 +2,32 @@ import * as THREE from 'three';
 
 const hotSurface = { value: new THREE.Vector4(0, 0, 0, 0) };
 
+const airflow = { value: new THREE.Vector3(0,1,0) };
+const heatedMaterials = new WeakSet<THREE.MeshStandardMaterial>();
+
+/** Windward plates retain a diffuse ember glow while the surrounding gas cools. */
+export function bindAerodynamicHeat(model:THREE.Object3D):void {
+  model.traverse(node=>{
+    if (!(node instanceof THREE.Mesh)) return;
+    for(const material of Array.isArray(node.material) ? node.material : [node.material]) {
+      if (!(material instanceof THREE.MeshStandardMaterial) || heatedMaterials.has(material)) continue;
+      heatedMaterials.add(material);
+      const previous=material.onBeforeCompile, key=material.customProgramCacheKey();
+      material.onBeforeCompile=(shader,renderer)=>{
+        previous.call(material,shader,renderer);
+        shader.uniforms.uBodyHeat=hotSurface;
+        shader.uniforms.uAirflow=airflow;
+        shader.fragmentShader='uniform vec4 uBodyHeat; uniform vec3 uAirflow;\n'+shader.fragmentShader;
+        shader.fragmentShader=shader.fragmentShader.replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+          vec3 windView=mat3(viewMatrix)*uAirflow;
+          float exposed=smoothstep(-.32,.94,dot(normal,windView));
+          totalEmissiveRadiance += vec3(1.,.17,.027)*exposed*uBodyHeat.w*uBodyHeat.w*.86;`);
+      };
+      material.customProgramCacheKey=()=>key+'/windward';
+    }
+  });
+}
+
 /** Short-range warm spill on exposed rock. Only excavation materials pay for it. */
 export function applyFrictionLighting(material: THREE.MeshStandardMaterial): void {
   const previous = material.onBeforeCompile;
@@ -97,13 +123,14 @@ export class FrictionSheath {
     const speed = velocity.length();
     const aerodynamic = airborne ? THREE.MathUtils.smoothstep(speed, 60, 157) * .95 : 0;
     const target = Math.max(this.contact, aerodynamic);
-    this.heat.value = THREE.MathUtils.damp(this.heat.value, target, target > this.heat.value ? 2.2 : 1.55, dt);
+    this.heat.value = THREE.MathUtils.damp(this.heat.value, target, target > this.heat.value ? 1.8 : 1.18, dt);
     this.contact *= Math.exp(-dt * 3);
     this.mesh.visible = this.heat.value > .025;
     hotSurface.value.w = this.mesh.visible ? this.heat.value : 0;
     if (!this.mesh.visible) return;
     this.time.value = (this.time.value + dt) % 600;
     if (speed > 2) this.forward.copy(velocity).multiplyScalar(1 / speed);
+    airflow.value.copy(this.forward);
     this.mesh.quaternion.setFromUnitVectors(this.axis, this.forward);
     this.mesh.scale.set(1, .68 + .32 * this.heat.value, 1);
     this.place(position);

@@ -292,13 +292,18 @@ export class CollisionWorld {
 
   public queryNearInto3D(x: number, y: number, z: number, radius: number, out: OBBCollider[]): void {
     out.length = 0;
-    this._querySeen.clear();
     const minCX = Math.floor((x - radius) / this.cellSize);
     const maxCX = Math.floor((x + radius) / this.cellSize);
     const minCY = Math.floor((y - radius) / this.cellSize);
     const maxCY = Math.floor((y + radius) / this.cellSize);
     const minCZ = Math.floor((z - radius) / this.cellSize);
     const maxCZ = Math.floor((z + radius) / this.cellSize);
+    // A single cell contains each collider only once, in insertion order.
+    if (minCX === maxCX && minCY === maxCY && minCZ === maxCZ) {
+      const cell = this.grid.get(`${minCX},${minCY},${minCZ}`);
+      if (cell) for (const collider of cell) out.push(collider);
+      return;
+    }
     for (let cx = minCX; cx <= maxCX; cx++) {
       for (let cy = minCY; cy <= maxCY; cy++) {
         for (let cz = minCZ; cz <= maxCZ; cz++) {
@@ -947,7 +952,14 @@ export class CollisionWorld {
       tmin = Math.max(tmin, Math.min(tz1, tz2));
       tmax = Math.min(tmax, Math.max(tz1, tz2));
 
-      if (tmax >= Math.max(0, tmin) && tmin >= 0 && tmin < bestT) {
+      if (tmin < 0 && tmax > 0) {
+        // A shoulder probe can start in the clearance margin. Only permit motion out through the nearest face.
+        const p=this._locRayOrig, v=this._locRayDir;
+        const dx=Math.min(p.x-b.minX,b.maxX-p.x), dy=Math.min(p.y-b.minY,b.maxY-p.y), dz=Math.min(p.z-b.minZ,b.maxZ-p.z);
+        const escape=dx<=dy && dx<=dz ? (p.x<(b.minX+b.maxX)*.5?-v.x:v.x)
+          : dy<=dz ? (p.y<(b.minY+b.maxY)*.5?-v.y:v.y) : (p.z<(b.minZ+b.maxZ)*.5?-v.z:v.z);
+        if (escape < -.0001) bestT=0;
+      } else if (tmax >= Math.max(0, tmin) && tmin >= 0 && tmin < bestT) {
         // The near plane needs clearance even when this pulls closer than the desired pivot distance.
         bestT = Math.max(0.002, tmin - 0.03);
       }

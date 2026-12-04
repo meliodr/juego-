@@ -1,10 +1,14 @@
 import type { PickupModel, PickupShape } from './worldPickups';
+import { handheldStone, rockAt, rockForCity } from '../graphics/geology';
 import { addPalmFronds } from '../graphics/streetCanopy';
 import * as THREE from 'three';
+import { DistantFacades, shellOwnerId } from '../graphics/distantFacades';
+import { scaleCladdingUVs } from '../graphics/architecturalSurfaces';
 import { FractureEdges } from '../graphics/fractureEdges';
 import { fractureGeometry } from '../graphics/fractureGeometry';
 import { cityRubbleGeometry,cityRubbleTexture } from '../graphics/cityRubble';
 import { addAvenueTree, addCoastalFronds } from '../graphics/avenueTrees';
+import { treeGrowth } from './treeGrowth';
 import { makeStorePanel } from '../graphics/frontage';
 import { FacadeFittings } from '../graphics/facadeFittings';
 import { makeWindowPanel } from '../graphics/windowPanel';
@@ -33,30 +37,7 @@ import {
   placeOnSphere,
 } from './planet';
 import { VfxManager } from '../character/vfx';
-
-// Fractured faces and mineral bands remain legible both in the hand and on the ground.
-function makeBoulder(width: number, height: number, depth: number, tint: number) {
-  const geometry = new THREE.IcosahedronGeometry(1, 1);
-  const positions = geometry.getAttribute('position');
-  const colors = new Float32Array(positions.count * 3);
-  const base = new THREE.Color(tint), face = new THREE.Color();
-  for (let i = 0; i < positions.count; i += 3) {
-    const y = positions.getY(i);
-    face.copy(base).multiplyScalar(.74 + .20 * Math.sin(i * .9) + .18 * y);
-    if (Math.sin(15 * y + 6 * positions.getX(i)) > .9) face.lerp(new THREE.Color(0xa5a39b), .48);
-    for (let j = i; j < i + 3; j++) {
-      const x = positions.getX(j), z = positions.getZ(j), py = positions.getY(j);
-      const chip = 1 + .08 * Math.sin(7 * x + 3 * py) * Math.cos(5 * z);
-      positions.setXYZ(j, x * chip * width / 2, py * height / 2, z * chip * depth / 2);
-      face.toArray(colors, 3 * j);
-    }
-  }
-  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geometry.computeVertexNormals();
-  const rock = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({vertexColors: true, flatShading: true, roughness: .96}));
-  rock.castShadow = rock.receiveShadow = true;
-  return rock;
-}
+import { BuildingBreach, readBreachBounds, type BreachRecord } from './buildingBreach';
 
 export interface ImpactEvent {
   source: 'player' | 'enemy' | 'prop';
@@ -67,6 +48,7 @@ export interface ImpactEvent {
   speed: number;
   attackId: string;
   radial?: boolean;
+  perforate?: boolean;
 }
 
 const MAX_CHAIN = 4;
@@ -168,6 +150,7 @@ export interface CityStructureSpec {
 }
 
 interface CityStructure extends CityStructureSpec {
+  breach?: BuildingBreach;
   up: THREE.Vector3;
   pieces: Array<{ box: OBBCollider; localCenter: THREE.Vector3; localOrientation: THREE.Quaternion }>;
   tilt: THREE.Vector3;
@@ -181,6 +164,7 @@ interface CityStructure extends CityStructureSpec {
 }
 
 interface MinorFragment {
+  physicsDebt: number;
   cityId?: CityId;
   transform: THREE.Object3D;
   size: THREE.Vector3;
@@ -225,9 +209,12 @@ function makeBrokenGlazing(): THREE.BufferGeometry {
   return geometry;
 }
 
+export const GLASS_FRAGMENTS_PER_BREACH = 22;
+
 export class DestructibleSystem {
   private readonly fractureEdges = new FractureEdges();
   public readonly facadeFittings = new FacadeFittings();
+  public readonly distantFacades = new DistantFacades();
   private readonly shellBatches = new Map<RegionId, THREE.InstancedMesh[]>();
   private readonly shellPanels = new Map<string, { batch: THREE.InstancedMesh; slot: number; matrix: THREE.Matrix4 }>();
   private readonly hiddenPanel = new THREE.Matrix4().makeScale(1e-6, 1e-6, 1e-6);
@@ -259,7 +246,7 @@ export class DestructibleSystem {
   private readonly group = new THREE.Group();
   private readonly minorFragments: MinorFragment[] = [];
   private readonly settlingItems = new Set<DestructibleItem>();
-  private readonly maxMinorFragments = 24;
+  private readonly maxMinorFragments = 64;
   private readonly chipBatch: THREE.InstancedMesh;
   private nextChip = 0;
   private readonly breakableProps = new Map<string, SharedPhysicsProp>();
@@ -289,6 +276,7 @@ export class DestructibleSystem {
     steel: THREE.MeshStandardMaterial;
     rubble: THREE.MeshStandardMaterial;
     masonry: THREE.MeshStandardMaterial;
+    breachFace: THREE.MeshStandardMaterial;
     column: THREE.MeshStandardMaterial;
     signRed: THREE.MeshStandardMaterial;
   };
@@ -347,6 +335,8 @@ export class DestructibleSystem {
       }),
       masonry: new THREE.MeshStandardMaterial({vertexColors:true,map:crushedStone,
         bumpMap:crushedStone,bumpScale:.065,roughness:.97}),
+      breachFace: new THREE.MeshStandardMaterial({vertexColors:true,map:crushedStone,side:THREE.DoubleSide,
+        bumpMap:crushedStone,bumpScale:.055,roughness:.98}),
       column: new THREE.MeshStandardMaterial({
         map: tex.concreteDark,
         color: 0xb85240,
@@ -363,7 +353,7 @@ export class DestructibleSystem {
     this.chipBatch.count = 0;
     this.chipBatch.visible = false;
     for (let i = 0; i < this.maxMinorFragments; i++) {
-      this.minorFragments.push({ transform: new THREE.Object3D(), size: new THREE.Vector3(), color: new THREE.Color(),
+      this.minorFragments.push({ physicsDebt:0, transform: new THREE.Object3D(), size: new THREE.Vector3(), color: new THREE.Color(),
         vel: new THREE.Vector3(), angVel: new THREE.Vector3(), resting: false, clearance: 0, age: 0, life: 0 });
     }
     this.group.add(this.chipBatch);
@@ -433,6 +423,7 @@ export class DestructibleSystem {
       if (structure.regionId === regionId) this.syncCityStructure(structure);
     }
     for (const batch of this.shellBatches.get(regionId) ?? []) batch.visible = loaded;
+    this.distantFacades.stream(regionId,loaded);
     this.facadeFittings.stream(regionId, loaded);
   }
 
@@ -445,13 +436,12 @@ export class DestructibleSystem {
       if (item.kind !== 'wall_module' || this.shellPanels.has(item.id)) continue;
       const structure = item.cityStructureId ? this.cityStructures.get(item.cityStructureId) : undefined;
       if (structure && !item.mesh.userData.curtainWall) continue;
-      const shell = structure?.id ?? item.id.match(/^(.+)_(?:front|back|left|right|roof)_\d+_\d+$/)?.[1]
-        ?? item.id.match(/^(.+)_(?:floor|pier)_\d+_\d+_\d+$/)?.[1];
+      const shell = structure?.id ?? shellOwnerId(item.id);
       const detail = item.mesh.children[0];
       if (!shell || item.mesh.children.length !== 1 || !(detail instanceof THREE.Mesh) || !detail.visible ||
         !(detail.geometry instanceof THREE.BoxGeometry) || Array.isArray(detail.material) || detail.material.transparent) continue;
       const orientation = detail.material.userData.recessedGlazing ? (item.halfExtents.x < item.halfExtents.z ? '/x' : '/z') : '';
-      const cluster = shell.startsWith('central_barrio_') ? 'central_barrio' : shell;
+      const cluster = shell.startsWith('central_barrio_') ? 'central_barrio' : (shell.match(/^ensanche_([0-3])_/)?.[0] ?? shell);
       const key = `${item.regionId}/${cluster}/${detail.material.id}${orientation}`;
       let group = shells.get(key);
       if (!group) {
@@ -472,7 +462,7 @@ export class DestructibleSystem {
       if (structure) {
         geometry = this.glazingPane;
       } else if (material.userData.windowReveals) {
-        geometry = makeWindowPanel();
+        geometry = makeWindowPanel(material.userData.windowRows);
       } else if (material.userData.recessedGlazing) {
         const axis = panels[0].halfExtents.x < panels[0].halfExtents.z ? 'x' : 'z';
         if (!shopPanels.has(axis)) shopPanels.set(axis, makeStorePanel(axis));
@@ -505,6 +495,10 @@ export class DestructibleSystem {
         if (!structure) (item.mesh.children[0] as THREE.Mesh).geometry.dispose();
         item.mesh.clear();
       });
+      if (panels[0].id.startsWith('ensanche_')) {
+        const sector=panels[0].id.split('_')[1];
+        this.distantFacades.add(regionId+'/'+sector,regionId,batch,material,panels.map(item=>({id:item.id,matrix:this.shellPanels.get(item.id)!.matrix})));
+      }
       batch.computeBoundingSphere();
       for (const item of panels) if (item.broken) this.updateShellPanel(item);
       const regionBatches = this.shellBatches.get(regionId) ?? [];
@@ -513,6 +507,8 @@ export class DestructibleSystem {
       (structure?.group ?? this.group).add(batch);
     }
     if (!usedCube) cube.dispose();
+    this.distantFacades.finish(this.group);
+    for (const item of this.items.values()) if (item.broken) this.distantFacades.setPanel(item.id,this.hiddenPanel);
     this.facadeFittings.finish(this.group, this.loadedRegions, this.collision);
   }
 
@@ -535,7 +531,9 @@ export class DestructibleSystem {
     this.facadeFittings.update(item, this.loadedRegions.has(item.regionId) && !cut, this.collision);
     const instance = this.shellPanels.get(item.id);
     if (!instance) return;
-    instance.batch.setMatrixAt(instance.slot, item.broken || cut ? this.hiddenPanel : instance.matrix);
+    const matrix=item.broken || cut ? this.hiddenPanel : instance.matrix;
+    instance.batch.setMatrixAt(instance.slot,matrix);
+    this.distantFacades.setPanel(item.id,matrix);
     instance.batch.instanceMatrix.needsUpdate = true;
     if (!item.mesh.userData.curtainWall) return;
     let edges = this.glassEdges.get(instance.batch);
@@ -574,7 +572,8 @@ export class DestructibleSystem {
     const matrix = new THREE.Matrix4();
     panel.batch.getMatrixAt(panel.slot, matrix);
     const visible = panel.batch.visible && panel.batch.parent?.visible === true;
-    return { loaded: panel.batch.visible, rendered: visible && matrix.determinant() > .001 };
+    const far=this.distantFacades.panelStatus(id);
+    return { loaded:panel.batch.visible || Boolean(far?.active), rendered:(visible && matrix.determinant()>.001) || Boolean(far?.drawn), distant:Boolean(far?.active) };
   }
 
   private registerItemCollider(it: DestructibleItem): void {
@@ -632,6 +631,10 @@ export class DestructibleSystem {
 
   private registerBuildingRubbleCollider(b: CollapsibleBuilding): void {
     const halfHeight = b.canopy ? 0.38 : 1.2;
+    if (!b.rubbleMesh.geometry.getAttribute('position')) {
+      b.rubbleMesh.geometry.dispose();
+      b.rubbleMesh.geometry = cityRubbleGeometry(b.id,b.width*.45,b.depth*.45,halfHeight*2);
+    }
     const center = b.center.clone().addScaledVector(b.baseUp, halfHeight);
     this.collision.addOBB(
       CollisionWorld.makeOrientedBox({
@@ -659,7 +662,7 @@ export class DestructibleSystem {
     lz: number,
     scale = 1,
     palm = false
-  ): void {
+  ): number {
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
     placeOnSphere(frame, lx, lyOffset, lz, pos, quat);
@@ -667,6 +670,11 @@ export class DestructibleSystem {
     const grp = new THREE.Group();
     grp.position.copy(pos);
     grp.quaternion.copy(quat);
+    const growth = treeGrowth(id);
+    const model = new THREE.Group();
+    model.scale.set(growth.girth, growth.height, growth.girth);
+    model.rotation.y = lx * .41 + lz * .73;
+    grp.add(model);
 
     if (palm) {
       const trunk = new THREE.Mesh(
@@ -675,17 +683,18 @@ export class DestructibleSystem {
       );
       trunk.position.y = 3.6 * scale;
       trunk.castShadow = true;
-      grp.add(trunk);
-      if (regionId === 'costa_ambar') addCoastalFronds(grp, scale, Math.round(lx + lz));
-      else addPalmFronds(grp, scale, lx * .48 + lz);
+      model.add(trunk);
+      if (regionId === 'costa_ambar') addCoastalFronds(model, scale, Math.round(lx + lz));
+      else addPalmFronds(model, scale, lx * .48 + lz);
     } else {
       const variant = Math.abs(Math.round(lx + lz)) % 3;
-      addAvenueTree(grp, this.sharedMats.trunk, variant, scale);
+      addAvenueTree(model, this.sharedMats.trunk, variant, scale);
     }
 
-    const radius = .38 * scale;
+    const radius = .38 * scale * growth.girth;
     this.registerStreetModel(regionId, cityId, id, 'tree', grp,
-      new THREE.Vector3(radius, (palm ? 6.8 : 4.2) * scale / 2, radius));
+      new THREE.Vector3(radius, (palm ? 6.8 : 4.2) * scale * growth.height / 2, radius));
+    return radius;
   }
 
   public addStreetPropOnFrame(
@@ -850,6 +859,9 @@ export class DestructibleSystem {
     if (!customMaterial && materialKey === 'reinforced_concrete') (mat as THREE.MeshStandardMaterial).color.setHex(colorHex);
 
     const mesh = new THREE.Mesh(opts.geometry ?? (opts.curtainWall ? this.glazingPane : new THREE.BoxGeometry(w, h, d)), mat);
+    if (!opts.geometry && !opts.curtainWall && mesh.geometry instanceof THREE.BoxGeometry) {
+      scaleCladdingUVs(mesh.geometry, mat, w, h, d);
+    }
     if (opts.curtainWall) {
       mesh.scale.set(w, h, d);
       grp.userData.curtainWall = true;
@@ -969,7 +981,7 @@ export class DestructibleSystem {
     const structure = this.cityStructures.get(id);
     if (!structure || (cut && structure.collapsed)) return false;
     if (this.cutStructures.has(id) === cut) return true;
-    if (cut) this.cutStructures.add(id);
+    if (cut) { this.clearBreach(structure); this.cutStructures.add(id); }
     else this.cutStructures.delete(id);
     this.syncCityStructure(structure);
     if (!cut && !structure.collapsed) {
@@ -989,13 +1001,19 @@ export class DestructibleSystem {
     const loaded = this.loadedRegions.has(structure.regionId);
     const cut = !structure.collapsed && this.cutStructures.has(structure.id);
     const lyingInRubble = structure.collapsed && structure.progress >= 1;
-    structure.syncBatch?.(cut || lyingInRubble ? 'rubble' : structure.collapsed ? 'falling' : 'intact');
+    structure.syncBatch?.(cut || lyingInRubble ? 'rubble' : structure.collapsed || structure.breach ? 'falling' : 'intact');
     if(lyingInRubble && loaded && structure.rubble.children.length===0) this.furnishRubble(structure);
     structure.group.visible = loaded && !lyingInRubble && !cut;
     structure.rubble.visible = loaded && lyingInRubble;
     if (structure.rubble.visible) this.collision.addOBB(structure.rubbleCollider);
     else this.collision.removeBoxById(structure.rubbleCollider.id);
-    if (structure.group.visible) this.syncCityPieces(structure);
+    if (structure.breach) {
+      for (const {box} of structure.pieces) this.collision.removeBoxById(box.id);
+      for (const box of structure.breach.boxes.values()) {
+        if (structure.group.visible) this.collision.addOBB(box);
+        else this.collision.removeBoxById(box.id);
+      }
+    } else if (structure.group.visible) this.syncCityPieces(structure);
     else for (const { box } of structure.pieces) this.collision.removeBoxById(box.id);
     if (cut) for (const id of structure.memberIds) {
       const member = this.items.get(id);
@@ -1020,6 +1038,7 @@ export class DestructibleSystem {
 
   private collapseCityStructure(structure: CityStructure, hit: THREE.Vector3 | null): void {
     if (structure.collapsed || (hit && this.cutStructures.has(structure.id))) return;
+    this.clearBreach(structure);
     structure.collapsed = true;
     structure.health = 0;
     structure.progress = hit ? 0 : 1;
@@ -1045,6 +1064,10 @@ export class DestructibleSystem {
   }
 
   private restoreCityStructure(structure: CityStructure): void {
+    if (structure.breach) {
+      this.clearBreach(structure);
+      this.syncCityStructure(structure);
+    }
     structure.health = structure.maxHealth;
     structure.appliedAttacks.clear();
     if (!structure.collapsed) {
@@ -1073,12 +1096,12 @@ export class DestructibleSystem {
       };
     };
     return { structures: Array.from(this.cityStructures.values(), structure => {
-      const structuralColliders = structure.pieces.map(({ box }) => box.id);
+      const structuralColliders = structure.breach ? [...structure.breach.boxes.keys()] : structure.pieces.map(({ box }) => box.id);
       const active = structuralColliders.map(id => this.collision.getBoxById(id)).filter((box): box is OBBCollider => Boolean(box));
       return {
         id: structure.id, label: structure.label, regionId: structure.regionId, base: structure.base.toArray(),
         up: structure.up.toArray(), collapsed: structure.collapsed, factor: structure.progress,
-        health: structure.health, maxHealth: structure.maxHealth,
+        health: structure.health, maxHealth: structure.maxHealth, apertures: structure.breach?.holes.length ?? 0,
         structuralColliders, activeStructuralColliders: active.map(({ id }) => id),
         activeFallingColliders: structure.collapsed ? active.map(({ id, origin }) => ({ id, position: origin.toArray() })) : [],
         rubbleColliderId: structure.rubbleCollider.id, rubbleActive: Boolean(this.collision.getBoxById(structure.rubbleCollider.id)),
@@ -1182,9 +1205,8 @@ export class DestructibleSystem {
     upperMesh.visible = this.loadedRegions.has(regionId);
     this.group.add(upperMesh);
 
-    const rubbleMesh = new THREE.Mesh(new THREE.DodecahedronGeometry(width * 0.44, 1), this.sharedMats.rubble);
-    rubbleMesh.scale.set(1.15, canopy ? 0.15 : 0.36, (depth / width) * 1.15);
-    rubbleMesh.position.copy(basePos).addScaledVector(baseUp, canopy ? 0.38 : 1.1);
+    const rubbleMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.sharedMats.masonry);
+    rubbleMesh.position.copy(basePos);
     rubbleMesh.quaternion.copy(baseQuat);
     rubbleMesh.visible = false;
     rubbleMesh.castShadow = true;
@@ -1244,7 +1266,7 @@ export class DestructibleSystem {
       opts.colorHex ??
       (opts.kind === 'fragile_cargo' ? 0x38bdf8 : opts.mass > 2.2 ? 0x475569 : opts.mass < 0.8 ? 0xb87e2e : 0x3a6454);
 
-    const mesh = opts.kind === 'boulder' ? makeBoulder(sx, sy, sz, color) : new THREE.Mesh(
+    const mesh = opts.kind === 'boulder' ? handheldStone(rockForCity(opts.cityId), sx, sy, sz, color, opts.id) : new THREE.Mesh(
       new THREE.BoxGeometry(sx, sy, sz),
       new THREE.MeshStandardMaterial({
         map: tex.containerCorrugated,
@@ -1400,7 +1422,7 @@ export class DestructibleSystem {
       grp.add(opts.fragment.visual);
     } else if (opts.kind === 'boulder') {
       const [width, height, depth] = size ?? [1.65, 1.1, 1.45];
-      grp.add(makeBoulder(width, height, depth, opts.colorHex));
+      grp.add(handheldStone(rockAt(getUpAt(opts.pos), id), width, height, depth, opts.colorHex, id));
     } else if (opts.kind === 'tree_log') {
       const logMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 3.6, 8), this.sharedMats.trunk);
       logMesh.rotation.z = Math.PI / 2;
@@ -1531,6 +1553,7 @@ export class DestructibleSystem {
     const fitting = this.facadeFittings.contact(onlyColliderId, ev.pos);
     if (fitting) onlyColliderId = fitting.owner;
     if (onlyColliderId !== undefined && this.cityStructuresByCollider.has(onlyColliderId)) {
+      if (ev.perforate) return this.pierceBuilding(this.cityStructuresByCollider.get(onlyColliderId)!,ev);
       return this.damageCityStructures(ev, this.collision.getBoxById(onlyColliderId) ?? null);
     }
     let brokenNow = 0;
@@ -1731,6 +1754,80 @@ export class DestructibleSystem {
     return collapsed;
   }
 
+  private clearBreach(structure: CityStructure) {
+    const breach = structure.breach;
+    if (!breach) return;
+    for (const id of breach.boxes.keys()) {
+      this.collision.removeBoxById(id);
+      if (id.includes('~')) this.cityStructuresByCollider.delete(id);
+    }
+    breach.dispose();
+    structure.breach = undefined;
+  }
+
+  private addBreach(structure: CityStructure, hole: THREE.Box3) {
+    if (!structure.breach) {
+      structure.syncBatch?.('falling');
+      structure.breach = new BuildingBreach(structure.group,structure.structuralColliders,this.sharedMats.breachFace);
+    }
+    const breach = structure.breach;
+    for (const id of breach.boxes.keys()) {
+      this.collision.removeBoxById(id);
+      if (id.includes('~')) this.cityStructuresByCollider.delete(id);
+    }
+    breach.add(hole);
+    for (const id of breach.boxes.keys()) this.cityStructuresByCollider.set(id,structure);
+    this.syncCityStructure(structure);
+  }
+
+  private pierceBuilding(structure: CityStructure, ev: ImpactEvent) {
+    if (structure.collapsed || this.cutStructures.has(structure.id) || ev.speed <= 42) return 0;
+    if ((structure.breach?.holes.length ?? 0) >= 24) return 0;
+    const inverse = structure.quaternion.clone().invert();
+    const start = ev.pos.clone().sub(structure.base).applyQuaternion(inverse);
+    const direction = ev.dir.clone().applyQuaternion(inverse).normalize();
+    const axes = (['x','y','z'] as const).slice().sort((a,b) => Math.abs(direction[b])-Math.abs(direction[a]));
+    const axis = axes[0];
+    const size = {x:structure.width,y:structure.height,z:structure.depth};
+    const far = axis === 'y' ? (direction.y > 0 ? structure.height + 2 : -2) : Math.sign(direction[axis]) * (size[axis]/2 + 2);
+    // A straight pass clears both facades. Oblique trajectories carve short connected sections.
+    const length = Math.min(Math.max(2,(far-start[axis])/direction[axis]), 2.4 / Math.max(.012,Math.abs(direction[axes[1]])));
+    const end = start.clone().addScaledVector(direction,length);
+    start.addScaledVector(direction,-1.3);
+    const radius = THREE.MathUtils.clamp(1.3 + ev.speed*.004,1.5,2.25);
+    const hole = new THREE.Box3().setFromPoints([start,end]).expandByVector(new THREE.Vector3(radius,radius+.55,radius));
+    this.addBreach(structure,hole);
+    this.spawnMinorChips(structure.cityId,ev.pos,ev.dir,22,false,ev.speed);
+    this.vfx.emitDustBurst(ev.pos,22,0xb6a792);
+    this.callbacks.onPlayerCollateral?.(structure.cityId,ev.attackId,1);
+    return 1;
+  }
+
+  public captureBreaches(): BreachRecord[] {
+    const records: BreachRecord[] = [];
+    for (const structure of this.cityStructures.values()) for (const hole of structure.breach?.holes ?? []) {
+      records.push({id:structure.id,min:hole.min.toArray(),max:hole.max.toArray()});
+    }
+    return records;
+  }
+
+  public getBreachShape(id:string) {
+    const breach = this.cityStructures.get(id)?.breach;
+    return breach?.holes.map(b => ({min:b.min.toArray(),max:b.max.toArray()}));
+  }
+
+  public get breachMaterial() { return this.sharedMats.breachFace; }
+
+  public restoreBreaches(records?: BreachRecord[]) {
+    if (!Array.isArray(records)) return;
+    for (const record of records) {
+      const structure = this.cityStructures.get(record?.id);
+      if (!structure || structure.collapsed || this.cutStructures.has(structure.id) || (structure.breach?.holes.length ?? 0) >= 24) continue;
+      const hole = readBreachBounds(record);
+      if (hole) this.addBreach(structure,hole);
+    }
+  }
+
   public breakItem(
     item: DestructibleItem,
     hitDir: THREE.Vector3,
@@ -1769,7 +1866,7 @@ export class DestructibleSystem {
       const glass = item.mesh.userData.glassCladding === true;
       const wood = item.materialKey === 'light_wood';
       this.vfx.emitDustBurst(point, glass ? 6 : 14, glass ? 0xc3d7da : 0xb9af9b);
-      this.spawnMinorChips(item.cityId, point, dir, glass ? 12 : 8, glass, speed, item.materialKey);
+      this.spawnMinorChips(item.cityId, point, dir, glass ? GLASS_FRAGMENTS_PER_BREACH : 15, glass, speed, item.materialKey);
       if (!glass) {
         const rockColor: number | undefined = item.mesh.userData.rockColor;
         const size: [number,number,number] = wood ? [1.20,.16,.42] : [1.28,.74,1.05];
@@ -1881,7 +1978,8 @@ export class DestructibleSystem {
         .addScaledVector(this._tan, 11).addScaledVector(this._up, 2 + Math.random() * 5);
       chip.angVel.set(Math.random() * 8 - 4, Math.random() * 8 - 4, Math.random() * 8 - 4);
       chip.age = 0;
-      chip.life = glass ? 2 + Math.random() : 5.5 + Math.random() * 2;
+      chip.physicsDebt = (i%2)/60;
+      chip.life = glass ? 5 + Math.random() * 3 : 14 + Math.random() * 8;
       chip.resting = false;
       chip.supportId = undefined;
     }
@@ -2224,11 +2322,14 @@ export class DestructibleSystem {
       if (mf.age >= mf.life) continue;
       const transform = mf.transform;
       if (mf.resting && mf.supportId && !this.collision.getBoxById(mf.supportId)) mf.resting = false;
-      if (dt > 0 && !mf.resting) {
+      mf.physicsDebt += dt;
+      if (mf.physicsDebt >= 1/30 && !mf.resting) {
+        const step = Math.min(mf.physicsDebt, .065);
+        mf.physicsDebt = 0;
         getUpAt(transform.position, this._up);
-        mf.vel.addScaledVector(this._up, -GAMEPLAY_CONFIG.physics.gravity * dt);
+        mf.vel.addScaledVector(this._up, -GAMEPLAY_CONFIG.physics.gravity * step);
         this._propFeet.copy(transform.position).addScaledVector(this._up,-mf.clearance);
-        this._propDelta.copy(mf.vel).multiplyScalar(dt);
+        this._propDelta.copy(mf.vel).multiplyScalar(step);
         const hit = this.collision.sweepMove(this._propFeet,this._propDelta,Math.max(.035,mf.clearance),mf.clearance*2,undefined,false);
         getUpAt(hit.position,this._up);
         transform.position.copy(hit.position).addScaledVector(this._up,mf.clearance);
@@ -2243,8 +2344,8 @@ export class DestructibleSystem {
             transform.quaternion.setFromUnitVectors(UP_Y,hit.normal);
           }
         }
-        transform.rotation.x += mf.angVel.x * dt;
-        transform.rotation.z += mf.angVel.z * dt;
+        transform.rotation.x += mf.angVel.x * step;
+        transform.rotation.z += mf.angVel.z * step;
       }
       transform.scale.copy(mf.size).multiplyScalar(Math.min(1, (mf.life - mf.age) * 2));
       transform.updateMatrix();

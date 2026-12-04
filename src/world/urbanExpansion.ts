@@ -8,10 +8,10 @@ import { getProceduralTextures } from '../graphics/textures';
 import { CollisionWorld } from './collision';
 import { LaserCutBuildings, type CutPart } from './laserCutBuildings';
 import { buildUrbanPlaces, makeCourtyardMaterial, makeUrbanSignMaterial, signUV } from './urbanPlaces';
-import { placeOnSphere } from './planet';
+import { footprintGround, placeOnSphere } from './planet';
 import type { TangentFrame } from './planet';
 import type { RegionManager } from './regionManager';
-import { getHighwayProfiles, makeHighwayCollider, makeHighwayGeometry } from './roads';
+import { clearTerrainUnderPaving, getHighwayProfiles, makeHighwayCollider, makeHighwayGeometry } from './roads';
 import type { HighwayProfile } from './roads';
 
 export const EXPANSION_CITY_IDS = ['costa_ambar', 'altos_de_lumbre', 'villa_olivar', 'nova_austral'] as const;
@@ -137,6 +137,13 @@ function buildStreets(id: NewCity | 'central', regions: RegionManager, asphalt: 
       profile.stations.push({ center: get(0, along), left: get(-width / 2, along),
         right: get(width / 2, along), distanceM: along - low, bridge: false });
     }
+    if(id==='altos_de_lumbre') {
+      for(let i=0;i<count;i++) {
+        const a=profile.stations[i],b=profile.stations[i+1];
+        clearTerrainUnderPaving(a.left,a.right,b.left,b.right);
+      }
+      for(const station of profile.stations)station.center.lerpVectors(station.left,station.right,.5);
+    }
     batch(material, makeHighwayGeometry(profile));
     for (let i = 0; i < count; i++) {
       const collider = makeHighwayCollider(profile, i);
@@ -235,15 +242,13 @@ export function buildUrbanExpansion(regions: RegionManager, destructibles: Destr
       }
       const origin = new THREE.Vector3(), q = new THREE.Quaternion();
       placeOnSphere(region.def.frame, x, 0, z, origin, q);
-      // Sink the base into all four corners, including lots at the edge of a plateau.
+      const [low,high]=footprintGround(origin,q,w+.3,d+.3);
+      const rise=Math.max(0,high+.09);
+      origin.addScaledVector(origin.clone().normalize(),rise);
+      const floor=Math.min(-.45,low-rise-.30);
       const visual=new CityBlockBatch(origin,q);
       visual.group.name=key;
       const colliders: OBBCollider[]=[];
-      const up = origin.clone().normalize();
-      let floor = -.45;
-      for (const dx of [-w / 2, w / 2]) for (const dz of [-d / 2, d / 2]) {
-        floor = Math.min(floor, projected(region.def.frame, x + dx, z + dz, 0).sub(origin).dot(up) - .30);
-      }
       const tint = paint[style][index % paint[style].length];
       const tile = caps[style][index % caps[style].length];
       const crossStreet = [-120,-60,0,60,120].reduce((a,b)=>Math.abs(z-a)<Math.abs(z-b)?a:b);
@@ -316,23 +321,35 @@ export function buildUrbanExpansion(regions: RegionManager, destructibles: Destr
           floorPlate(-w * .16, -d * .19, hall, w * .55, 4.8, d * .48, glass, 0xd2c4a2);
           door(w * .17, front * (d / 2 + .04), 3.4);
         } else {
-          const first = Math.min(h * .35, 13.2), crown = h * (accent ? .24 : .15);
+          const shape = Math.abs(Math.round(x / 8) * 7 + Math.round(z / 9) * 3) % 6;
+          const hand = shape % 2 ? -1 : 1;
+          const first = Math.min(h * .35, 13.2), crown = h * (shape < 2 ? .31 : accent ? .23 : .16);
+          const mainW = w * (shape < 3 ? .68 : .82), mainD = d * (shape < 3 ? .83 : .72);
+          const midX = hand * (w - mainW) * .39, midZ = -front * (d - mainD) * .36;
+          const crownW = mainW * (shape < 2 ? .61 : .77), crownD = mainD * (shape < 4 ? .74 : .55);
+          const topX = midX - hand * (mainW - crownW) * .43, topZ = midZ + front * (mainD - crownD) * .40;
           floorPlate(0, 0, floor, w, first - floor, d, stucco, 0xd4cabb);
-          floorPlate(0, 0, first, w * .83, h - first - crown, d * .84, glass, tint);
-          floorPlate(w * .045, 0, h - crown, w * .61, crown, d * .62, glass, tint);
-          for (const side of [-1, 1]) box(side * w * .39, first, d * .42, .46, h - first - crown, .36,
+          floorPlate(midX, midZ, first, mainW, h - first - crown, mainD, glass, tint);
+          floorPlate(topX, topZ, h - crown, crownW, crown, crownD, glass, tint);
+          for (const side of [-1, 1]) box(midX + side * (mainW / 2 - .54), first, midZ + front * mainD / 2, .46, h - first - crown, .36,
             plain, accent ? 0xc6a276 : 0xaebdc0, false);
           if (h > 65) {
             for (let skyLobby = first + 21; skyLobby < h - crown - 4; skyLobby += 24) {
-              box(0, skyLobby, 0, w * .86, .64, d * .87, plain, 0xb4a68f);
-              box(0, skyLobby + .64, 0, w * .85, 1.1, d * .86, glass, 0x766f65);
+              box(midX, skyLobby, midZ, mainW + .65, .64, mainD + .65, plain, 0xb4a68f);
+              box(midX, skyLobby + .64, midZ, mainW + .36, 1.1, mainD + .36, glass, 0x766f65);
             }
-            floorPlate(w * .045, 0, h, w * .36, 5.6, d * .37, glass, 0xb9b7a5, 0x707c80);
+            floorPlate(topX - hand * crownW * .10, topZ, h, crownW * .58, 5.6, crownD * .52, glass, 0xb9b7a5, 0x707c80);
             for(const side of [-1,1]) {
-              box(side*w*.24,h,-d*.19,1.85,1.32,2,plain,0x7c898b);
-              for(let vent=0;vent<4;vent++) box(side*w*.24,h+.20+vent*.22,-d*.19+1.02,
+              const ventX=topX+side*(crownW/2-1.15), ventZ=topZ-crownD/2+1.17;
+              box(ventX,h,ventZ,1.85,1.32,2,plain,0x7c898b);
+              for(let vent=0;vent<4;vent++) box(ventX,h+.20+vent*.22,ventZ+1.02,
                 1.39,.09,.065,plain,0x4e6068,false);
             }
+          }
+          if (shape < 3) {
+            const wingW = (w-mainW)*.68;
+            floorPlate(midX-hand*(mainW+wingW)*.5,midZ+front*mainD*.10,first,
+              wingW,(h-first-crown)*.57,mainD*.57,glass,0x889f9b,tile);
           }
           door(0, front * (d / 2 + .04), 3);
         }
@@ -350,10 +367,23 @@ export function buildUrbanExpansion(regions: RegionManager, destructibles: Destr
         if (landmark) floorPlate(-w * .34, -front * d * .32, h, w * .25, 5.1, d * .19, stucco, 0xd2bf90);
       } else if (style === 'terminal') {
         floorPlate(0, 0, floor, w, h - floor, d, siding, tint);
-        for (const side of [-1, 1]) {
-          floorPlate(side * w * .24, 0, h, w * .24, accent ? 2.5 : 1.6, d * .75, glass, 0xa6c7c5, tile);
-          door(side * w * .22, front * (d / 2 + .05), w * .30, true);
+        const sawRoof = !landmark && index % 3 === 1;
+        if (sawRoof) {
+          // Three north-light roof bays: each inclined sheet rests on the roof and its own glazed clerestory.
+          const run = w*.22, rise = Math.min(3.45,run*.47), length = d*.69;
+          const width = Math.hypot(run,rise), slope = Math.atan2(rise,run);
+          for (let bay=0;bay<3;bay++) {
+            const cx=(bay-1)*w*.255-w*.035;
+            box(cx,h+rise/2-.11,-front*d*.06,width,.22,length,siding,0xa8aaa0,true,slope);
+            box(cx+run/2-.10,h,-front*d*.06,.25,rise,length,glass,0xbad1cf);
+            box(cx+run/2-.10,h+rise-.02,-front*d*.06,.48,.18,length+.08,plain,tile);
+          }
+        } else {
+          const offset = index % 2 ? -1 : 1;
+          floorPlate(offset*w*.23,-front*d*.08,h,w*.32,accent?3.8:2.5,d*.65,glass,0xa6c7c5,tile);
+          floorPlate(-offset*w*.22,front*d*.11,h,w*.19,1.48,d*.40,siding,0xb7a998,tile);
         }
+        for (const side of [-1,1]) door(side*w*.22,front*(d/2+.05),w*.30,true);
         if (landmark) {
           floorPlate(w * .28, -d * .30, h, 5.4, 24, 5.4, plain, 0xb9ab90);
           floorPlate(w * .28, -d * .30, h + 24, 10, 5.7, 8.3, glass, 0xb8d4d7, 0x997650);
@@ -416,7 +446,8 @@ export function buildUrbanExpansion(regions: RegionManager, destructibles: Destr
         for (const side of [-1,1]) box(side*w*.28,0,front*(d*.5+.57),.17,2.9,.17,plain,0xe9d6b3);
       } else if (!landmark && style === 'terraces') {
         for (const side of [-1,1]) box(side*w*.43,2,front*(d*.5+.08),.29,4.4,.35,plain,0xa78663);
-        box(w*.19,peak-2.8,-d*.14,w*.33,3.1,d*.16,siding,0x829399);
+        const roofCenter = new THREE.Vector3(...roof!.position).sub(origin).applyQuaternion(q.clone().invert());
+        box(roofCenter.x,peak-.12,roofCenter.z,w*.18,1.45,d*.12,siding,0x829399);
       } else if (!landmark && style === 'courtyard') {
         for(let slat=0;slat<5;slat++) box((slat-2)*w*.092,3.05,front*d*.25,.12,.18,d*.40,plain,0x90654a,false);
         for(const side of [-1,1]) box(side*w*.20,0,front*d*.40,.16,3.25,.16,plain,0xac8162);

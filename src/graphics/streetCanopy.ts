@@ -1,24 +1,15 @@
+import { animateVegetation } from './vegetationWind';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 
-const breeze = { value: 0 };
 let forms: Promise<{ wood: THREE.Mesh; distantWood: THREE.Mesh; near: THREE.Mesh; far: THREE.Mesh }> | undefined;
 function brushedByWind(material: THREE.MeshStandardMaterial, broadleaf: boolean) {
-  material.onBeforeCompile = shader => {
-    shader.uniforms.uBreeze = breeze;
-    shader.vertexShader = 'uniform float uBreeze;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
-      #include <begin_vertex>
-      float canopy = smoothstep(1.8, 7.0, position.y);
-      float phase = modelMatrix[3].x*.19 + modelMatrix[3].z*.11 + position.z*.44;
-      transformed.x += canopy * (.055*sin(uBreeze*1.08+phase) + .016*sin(uBreeze*2.3+position.x));
-      transformed.z += canopy * .025*cos(uBreeze*.82+phase+position.y*.4);
-    `);
-    if (broadleaf) shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
-      '#include <normal_fragment_begin>\n if (!gl_FrontFacing) normal = -normal;');
+  if (broadleaf) material.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>',
+      '#include <normal_fragment_begin>\nif (!gl_FrontFacing) normal = -normal;');
   };
-  material.customProgramCacheKey = () => broadleaf ? 'island-leaves' : 'palm-fronds';
+  animateVegetation(material, broadleaf ? 'street' : 'frond', broadleaf ? .30 : .46);
 }
-function updateBreeze() { breeze.value = performance.now() * .001; }
 
 export function loadStreetTree() {
   if (!forms) {
@@ -53,7 +44,6 @@ export function addScannedCrown(group: THREE.Group, fallback: THREE.Object3D[], 
       wood.castShadow = wood.receiveShadow = true;
       const crown = leaves.clone();
       crown.castShadow = crown.receiveShadow = true;
-      crown.onBeforeRender = updateBreeze;
       tree.addLevel(new THREE.Group().add(wood, crown), distance, .1);
     }
     root.add(tree);
@@ -103,6 +93,6 @@ export function addPalmFronds(group: THREE.Group, scale: number, yaw: number) {
   }
   const fronds = new THREE.Mesh(palmBranches,palmLeaf);
   fronds.name='corona-de-palmera';fronds.rotation.y=yaw;fronds.scale.setScalar(scale);
-  fronds.castShadow=fronds.receiveShadow=true;fronds.onBeforeRender=updateBreeze;
+  fronds.castShadow=fronds.receiveShadow=true;
   group.add(fronds);
 }

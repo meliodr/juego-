@@ -1,3 +1,4 @@
+import { animateVegetation } from './vegetationWind';
 import { addScannedCrown } from './streetCanopy';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -34,7 +35,7 @@ function makeLeafSpray() {
   const material = new THREE.MeshStandardMaterial({
     map, side: THREE.DoubleSide, alphaTest: .32, roughness: .96,
   });
-  return material;
+  return animateVegetation(material,'street',.32);
 }
 
 function makeTreeForm(variant: number) {
@@ -93,7 +94,7 @@ let oliveLeaves: THREE.MeshStandardMaterial | undefined;
 export function addOliveTree(group: THREE.Group,bark: THREE.Material,variant:number) {
   crownMaterial ??= makeLeafSpray();
   if(!oliveLeaves){
-    oliveLeaves=crownMaterial.clone();
+    oliveLeaves=animateVegetation(crownMaterial.clone(),'street',.23);
     oliveLeaves.color.setHex(0xbbceab);
   }
   const form=treeForms[variant] ??= makeTreeForm(variant);
@@ -118,7 +119,7 @@ export function addCoastalFronds(group: THREE.Group, scale: number, variant: num
       c.quadraticCurveTo(x+17,64+side*width*.34,x+6,64);c.fill();
     }
     const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;map.anisotropy=4;
-    palmFronds=new THREE.MeshStandardMaterial({map,alphaTest:.26,side:THREE.DoubleSide,roughness:.91});
+    palmFronds=animateVegetation(new THREE.MeshStandardMaterial({map,alphaTest:.26,side:THREE.DoubleSide,roughness:.91}),'frond',.46);
   }
   if(!palmForm) {
     const p:number[]=[],uv:number[]=[],idx:number[]=[];

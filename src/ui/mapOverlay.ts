@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CityId, HudSnapshot } from '../types';
 import { getCityDistrict } from '../world/cityDistricts';
+import { terrainDamage } from '../world/terrainDamage';
 import { getHighwayProfiles } from '../world/roads';
 import {
   CITIES, PLANET_RADIUS, PLANET_REGIONS, SEA_LEVEL,
@@ -151,7 +152,10 @@ const miniDir = new THREE.Vector3();
 const miniOrigin = new THREE.Vector3();
 const cachedMiniOrigin = new THREE.Vector3(Infinity, Infinity, Infinity);
 let cachedMiniNorthAngle = Infinity;
+const miniResolution = 32;
+const miniHeights = new Float32Array(miniResolution * miniResolution);
 let cachedMiniRange = 0;
+let miniTerrainRevision = -1;
 let cachedMiniTerrain: HTMLCanvasElement | null = null;
 
 function fillMinimapBasis(snap: HudSnapshot): void {
@@ -168,12 +172,12 @@ function fillMinimapBasis(snap: HudSnapshot): void {
 
 function getMinimapTerrain(snap: HudSnapshot): HTMLCanvasElement {
   const angleChange = snap.mapNorthAngle - cachedMiniNorthAngle;
-  if (cachedMiniTerrain && cachedMiniOrigin.distanceToSquared(miniOrigin) < 144
+  if (cachedMiniTerrain && miniTerrainRevision === terrainDamage.revision && cachedMiniOrigin.distanceToSquared(miniOrigin) < 144
     && Math.abs(Math.atan2(Math.sin(angleChange), Math.cos(angleChange))) < 0.08
     && Math.abs(cachedMiniRange - snap.mapRangeM) < 8) return cachedMiniTerrain;
 
   const tile = cachedMiniTerrain ?? document.createElement('canvas');
-  const size = 24;
+  const size = miniResolution;
   tile.width = tile.height = size;
   const ctx = tile.getContext('2d')!;
   const pixels = ctx.createImageData(size, size);
@@ -184,21 +188,81 @@ function getMinimapTerrain(snap: HudSnapshot): HTMLCanvasElement {
       .addScaledVector(miniRight, ((x + 0.5) / size - 0.5) * span)
       .addScaledVector(miniForward, (0.5 - (y + 0.5) / size) * span).normalize();
     const h = getPlanetElevation(miniDir);
+    miniHeights[x + y * size] = h;
     const [a, b, t] = terrainInk(h);
     const snow = h >= SEA_LEVEL ? frost : 0;
     const p = (x + y * size) * 4;
+    let ink = 0;
+    if (pigment) {
+      const u = Math.min(pigment.width - 1, Math.floor((Math.atan2(miniDir.x, miniDir.z) / (2 * Math.PI) + .5) * pigment.width));
+      const v = Math.min(pigment.height - 1, Math.floor((.5 - Math.asin(miniDir.y) / Math.PI) * pigment.height));
+      ink = (v * pigment.width + u) * 4;
+    }
     for (let c = 0; c < 3; c++) {
       const base = THREE.MathUtils.lerp(a[c], b[c], t);
-      pixels.data[p + c] = THREE.MathUtils.lerp(base, TERRAIN_COLORS.snow[c], snow) * 0.61;
+      const tint = THREE.MathUtils.lerp(base, TERRAIN_COLORS.snow[c], snow);
+      pixels.data[p + c] = pigment ? tint * .51 + pigment.data[ink+c] * .17 : tint * .61;
     }
     pixels.data[p + 3] = 255;
+  }
+  // A lit slope, a waterline and 25 m contours remain useful when flying beyond the road network.
+  const spacing = span / size;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const i = x + y * size, height = miniHeights[i];
+    const west = miniHeights[x > 0 ? i - 1 : i], north = miniHeights[y > 0 ? i - size : i];
+    const gradient = (west + north - 2 * height) / spacing;
+    const shore = (height < SEA_LEVEL) !== (west < SEA_LEVEL) || (height < SEA_LEVEL) !== (north < SEA_LEVEL);
+    const contour = height >= SEA_LEVEL + 10 && (Math.floor(height / 25) !== Math.floor(west / 25)
+      || Math.floor(height / 25) !== Math.floor(north / 25));
+    const light = THREE.MathUtils.clamp(1 + gradient * .65, .64, 1.4);
+    for (let c = 0; c < 3; c++) pixels.data[i * 4 + c] = pixels.data[i * 4 + c] * light + (shore ? 32 : contour ? 12 : 0);
   }
   ctx.putImageData(pixels, 0, 0);
   cachedMiniOrigin.copy(miniOrigin);
   cachedMiniNorthAngle = snap.mapNorthAngle;
   cachedMiniRange = snap.mapRangeM;
+  miniTerrainRevision = terrainDamage.revision;
   cachedMiniTerrain = tile;
   return tile;
+}
+
+let atlasImage: HTMLImageElement | undefined;
+let bezelImage: HTMLImageElement | undefined;
+let pigment: ImageData | undefined;
+
+function requestMapArt(): void {
+  if (atlasImage || typeof Image === 'undefined') return;
+  atlasImage = new Image();
+  atlasImage.onload = () => {
+    const tile = document.createElement('canvas');
+    tile.width = 420;
+    tile.height = 210;
+    const ctx = tile.getContext('2d');
+    if (ctx && atlasImage) {
+      ctx.drawImage(atlasImage, 0, 0, tile.width, tile.height);
+      pigment = ctx.getImageData(0, 0, tile.width, tile.height);
+    }
+    cachedMiniTerrain = null;
+    atlasCache = null;
+  };
+  atlasImage.src = './assets/mundo-vivo/atlas.webp';
+  bezelImage = new Image();
+  bezelImage.src = './assets/mundo-vivo/bisel.webp';
+}
+
+function drawPhenomenon(ctx: CanvasRenderingContext2D, kind: 'meteor' | 'volcano', x: number, y: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = '#ffd095';
+  ctx.strokeStyle = '#38211c';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  if (kind === 'meteor') {
+    ctx.moveTo(-4, 0); ctx.lineTo(6, -7); ctx.lineTo(2, 4); ctx.arc(-1, 2, 3.6, .42, 3.8);
+  } else {
+    ctx.moveTo(-7, 5); ctx.lineTo(-2, -4); ctx.lineTo(0, -2); ctx.lineTo(2, -4); ctx.lineTo(7, 5);
+  }
+  ctx.closePath(); ctx.stroke(); ctx.fill(); ctx.restore();
 }
 
 const districtLandmarks = new Map<CityId, THREE.Vector3[]>();
@@ -230,8 +294,19 @@ export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot, cityLa
   ctx.fill();
   ctx.save();
   ctx.clip();
+  requestMapArt();
   fillMinimapBasis(snap);
   ctx.drawImage(getMinimapTerrain(snap), 0, 0, w, h);
+  ctx.strokeStyle = '#c8a77b';
+  ctx.fillStyle = '#241a1452';
+  ctx.lineWidth = 1.25;
+  for (const scar of terrainDamage.surfaceCraters) {
+    if (miniDir.copy(scar.up).distanceToSquared(miniUp) * PLANET_RADIUS ** 2 > (snap.mapRangeM + scar.radius) ** 2) continue;
+    miniDir.subVectors(scar.center, miniOrigin);
+    ctx.beginPath();
+    ctx.arc(cx + miniDir.dot(miniRight) * scale, cy - miniDir.dot(miniForward) * scale, Math.max(2,scar.radius * scale), 0, 2 * Math.PI);
+    ctx.fill(); ctx.stroke();
+  }
 
   for (const city of snap.localMapItems.cities) {
     ctx.beginPath();
@@ -261,13 +336,24 @@ export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot, cityLa
     drawMapPolygon(ctx, poly, cx, cy, scale);
     ctx.fill();
   }
-  ctx.fillStyle = '#b4ae9da4';
+  ctx.fillStyle = '#c6baaeb0';
   ctx.strokeStyle = '#111e2ac7';
   ctx.lineWidth = 0.75;
   for (const poly of snap.mapBuildings) {
     drawMapPolygon(ctx, poly, cx, cy, scale);
     ctx.fill();
     ctx.stroke();
+  }
+
+  ctx.strokeStyle='#8ddcde'; ctx.lineWidth=Math.max(1.5,4*scale);
+  ctx.beginPath();
+  for(const [ax,az,bx,bz] of snap.municipal.bridges) {
+    ctx.moveTo(cx+ax*scale,cy-az*scale); ctx.lineTo(cx+bx*scale,cy-bz*scale);
+  }
+  ctx.stroke();
+  ctx.fillStyle='#659577';
+  for(const [dx,dz] of snap.municipal.parks) {
+    ctx.beginPath();ctx.arc(cx+dx*scale,cy-dz*scale,Math.max(2.4,7*scale),0,Math.PI*2);ctx.fill();
   }
 
   if (currentCity) {
@@ -297,7 +383,18 @@ export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot, cityLa
   if (snap.mapObjective) {
     const o = snap.mapObjective, length = Math.hypot(o.dx, o.dz);
     const factor = Math.min(scale, (radius - 7) / Math.max(0.01, length));
-    diamond(ctx, cx + o.dx * factor, cy - o.dz * factor, 6, '#fbbf24');
+    const x=cx+o.dx*factor, y=cy-o.dz*factor;
+    if (length*scale>19) {
+      ctx.save(); ctx.strokeStyle=o.color; ctx.globalAlpha=.78; ctx.lineWidth=1.8;
+      ctx.setLineDash([4,5]); ctx.beginPath();
+      ctx.moveTo(cx+o.dx/length*11,cy-o.dz/length*11); ctx.lineTo(x,y); ctx.stroke(); ctx.restore();
+    }
+    if (length*scale >= radius-7) {
+      ctx.save(); ctx.translate(x,y); ctx.rotate(Math.atan2(o.dx,o.dz));
+      ctx.fillStyle=o.color; ctx.strokeStyle='#12222d'; ctx.lineWidth=1.7;
+      ctx.beginPath(); ctx.moveTo(0,-7); ctx.lineTo(6,5); ctx.lineTo(0,2); ctx.lineTo(-6,5);
+      ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+    } else diamond(ctx,x,y,6,o.color);
   }
   ctx.fillStyle = '#e2e8f0';
   for (const [dx, dz] of snap.localMapItems.vehicles) {
@@ -312,6 +409,9 @@ export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot, cityLa
     }
   }
 
+  for (const site of snap.mapPhenomena) {
+    if (site.distance <= snap.mapRangeM) drawPhenomenon(ctx, site.kind, cx + site.dx * scale, cy - site.dz * scale);
+  }
   ctx.translate(cx, cy);
   ctx.rotate(snap.mapHeroAngle);
   ctx.fillStyle = '#e5ffee';
@@ -323,18 +423,35 @@ export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot, cityLa
   ctx.stroke();
   ctx.restore();
 
+  if (bezelImage?.complete && bezelImage.naturalWidth) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(snap.mapNorthAngle);
+    const side = w * .959;
+    ctx.drawImage(bezelImage, -side / 2, -side / 2, side, side);
+    ctx.restore();
+  }
   const compassRadius = w * 0.39;
-  const nx = cx + Math.sin(snap.mapNorthAngle) * compassRadius, ny = cy - Math.cos(snap.mapNorthAngle) * compassRadius;
   ctx.font = '700 12px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillStyle = '#eef7f7'; ctx.strokeStyle = '#061522'; ctx.lineWidth = 3;
-  ctx.strokeText('N', nx, ny); ctx.fillText('N', nx, ny);
+  for (const [i,label] of ['N','E','S','O'].entries()) {
+    const a=snap.mapNorthAngle+i*Math.PI*.5;
+    const x=cx+Math.sin(a)*compassRadius,y=cy-Math.cos(a)*compassRadius;
+    ctx.fillStyle=i===0?'#fff0ab':'#d2ddde';
+    ctx.strokeText(label,x,y);ctx.fillText(label,x,y);
+  }
 
-  const badge = (currentCity ? CITY_MAP_TYPES[currentCity.id] + ' · ' : '') + Math.round(snap.mapRangeM) + ' m';
+  const scaleM = snap.mapRangeM>250 ? 100 : snap.mapRangeM>110 ? 50 : 25;
+  const badge = scaleM + ' m';
   ctx.font = '700 10px system-ui';
-  const labelWidth = ctx.measureText(badge).width + 18;
+  const barWidth=scaleM*scale;
+  const labelWidth = ctx.measureText(badge).width + barWidth + 19;
   ctx.fillStyle = '#0a1723';
   ctx.beginPath(); ctx.roundRect(cx - labelWidth / 2, h - 23, labelWidth, 16, 8); ctx.fill();
-  ctx.fillStyle = '#deefe9'; ctx.fillText(badge, cx, h - 15);
+  ctx.fillStyle = '#deefe9'; ctx.fillText(badge, cx + barWidth*.5 + 2, h - 15);
+  const start=cx-labelWidth*.5+6;
+  ctx.strokeStyle='#deefe9';ctx.lineWidth=1.5;ctx.beginPath();
+  ctx.moveTo(start,h-17);ctx.lineTo(start,h-13);ctx.lineTo(start+barWidth,h-13);ctx.lineTo(start+barWidth,h-17);ctx.stroke();
   ctx.textBaseline = 'alphabetic';
   ctx.strokeStyle = 'rgba(125, 208, 196, 0.76)';
   ctx.lineWidth = 1.5;
@@ -342,6 +459,7 @@ export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot, cityLa
 }
 
 let atlasCache: HTMLCanvasElement | null = null;
+let atlasRevision = -1;
 
 function drawPlanetRelief(ctx: CanvasRenderingContext2D, width: number, height: number): void {
   const detail = document.createElement('canvas');
@@ -486,12 +604,23 @@ function drawPinLabels(ctx: CanvasRenderingContext2D, pins: MapPin[], w: number,
 }
 
 function buildAtlas(w: number, h: number): HTMLCanvasElement {
-  if (atlasCache?.width === w && atlasCache.height === h) return atlasCache;
+  if (atlasCache?.width === w && atlasCache.height === h && atlasRevision === terrainDamage.revision) return atlasCache;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+  requestMapArt();
   drawPlanetRelief(ctx, w, h);
+  if (atlasImage?.complete && atlasImage.naturalWidth) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = .93;
+    ctx.drawImage(atlasImage, 0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = .26;
+    ctx.drawImage(atlasImage, 0, 0, w, h);
+    ctx.restore();
+  }
   drawGraticule(ctx, w, h);
   drawHighwayPaths(ctx, w, h);
 
@@ -515,6 +644,7 @@ function buildAtlas(w: number, h: number): HTMLCanvasElement {
     } else diamond(ctx, pin.x, pin.y, pin.radius, pin.color);
   }
   atlasCache = canvas;
+  atlasRevision = terrainDamage.revision;
   return canvas;
 }
 
@@ -538,6 +668,11 @@ export function drawFullWorldMap(canvas: HTMLCanvasElement, snap: HudSnapshot,
     const { latDeg, lonDeg } = dirToLatLon(pos.fromArray(a.pos).normalize());
     const [ax, ay] = latLonToCanvas(latDeg, lonDeg, w, h);
     diamond(ctx, ax, ay, a.status === 'active' ? 5.5 : 4, a.status === 'active' ? '#ffd075' : '#84e2af');
+  }
+  for (const site of snap.mapPhenomena) {
+    const {latDeg, lonDeg} = dirToLatLon(pos.fromArray(site.position));
+    const [x, y] = latLonToCanvas(latDeg, lonDeg, w, h);
+    drawPhenomenon(ctx, site.kind, x, y);
   }
   if (snap.customMarker) {
     const [mx, my] = latLonToCanvas(snap.customMarker.latDeg, snap.customMarker.lonDeg, w, h);

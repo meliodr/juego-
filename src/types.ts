@@ -46,6 +46,7 @@ export type HeroMotionState =
   | 'salto'
   | 'supersalto_carga'
   | 'caida'
+  | 'natacion'
   | 'despegue'
   | 'vuelo_estacionario'
   | 'vuelo_desplazamiento'
@@ -64,6 +65,7 @@ export type SurfaceType = 'concrete' | 'asphalt' | 'metal' | 'sand' | 'grass' | 
 export type QualityPreset = 'baja' | 'media' | 'alta';
 
 export interface GameSettings {
+  weather: 'auto' | 'despejado' | 'bruma' | 'lluvia';
   quality: QualityPreset;
   shadows: boolean;
   particles: 'baja' | 'media' | 'alta';
@@ -79,6 +81,7 @@ export interface GameSettings {
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
+  weather: 'auto',
   quality: 'media',
   shadows: true,
   particles: 'media',
@@ -291,7 +294,9 @@ export interface DiagnosticsSnapshot {
 }
 
 export interface SaveDataV3 {
+  naturalEvents?: import('./world/naturalEvents').NaturalEventsSave;
   urbanCuts?: import('./world/laserCutBuildings').UrbanCutRecord[];
+  buildingBreaches?: import('./world/buildingBreach').BreachRecord[];
   colossi?: ColossusSave[];
   version: 3;
   planetRadiusM?: number;
@@ -347,6 +352,7 @@ export interface HudSnapshot {
   isFlying: boolean;
   flightModeLabel: 'Flotación' | 'Vuelo urbano' | 'Viaje rápido';
   isAiming: boolean;
+  trackingAim: boolean;
   isShielding: boolean;
   isInCombat: boolean;
   speedLevel: FlightSpeedLevel;
@@ -393,10 +399,12 @@ export interface HudSnapshot {
   mapRangeM: number;
   mapHeroAngle: number;
   mapNorthAngle: number;
+  mapPhenomena: Array<{kind: 'meteor' | 'volcano'; label: string; position: [number,number,number]; dx: number; dz: number; distance: number}>;
   mapRoads: Array<[number,number,number,number]>;
   mapBuildings: Array<Array<[number,number]>>;
   mapSurfaces: Array<Array<[number,number]>>;
-  mapObjective: {dx:number;dz:number;distance:number} | null;
+  municipal: { bridges:Array<[number,number,number,number]>; parks:Array<[number,number]> };
+  mapObjective: {dx:number;dz:number;distance:number;vertical:number;label:string;color:string} | null;
   comboCount: number;
   toastText: string | null;
   fps: number;

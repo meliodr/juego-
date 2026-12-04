@@ -9,7 +9,7 @@ import {
 import { GAMEPLAY_CONFIG, type FlightSpeedLevel } from '../config/gameplayConfig';
 import { KeybindManager } from '../config/keybinds';
 import { CollisionWorld, type SweepContact, type WaterSupport } from '../world/collision';
-import { getBodyImmersion, getWaterDepth } from '../world/hydrology';
+import { getBodyImmersion, getWaterRiseSpeed, getWaterDepth } from '../world/hydrology';
 import { terrainDamage } from '../world/terrainDamage';
 import type { WorldPickups } from '../world/worldPickups';
 import { DestructibleSystem } from '../world/destructibles';
@@ -27,6 +27,7 @@ import { OpticBurns } from '../world/opticBurns';
 import { OPTIC_RANGE_M, OpticTrace } from '../world/opticTrace';
 import { VfxManager } from '../character/vfx';
 import { CameraRig } from './cameraRig';
+import { AimAssist, LASER_ASSIST_REACH } from './aimAssist';
 import { VehicleSystem, UnifiedVehicle } from './vehicles';
 import { EnemySystem, EnemyUnit, type ColossusPart } from './enemies';
 import { NpcSystem, NpcAgent } from './npcSystem';
@@ -66,6 +67,7 @@ export class PlayerController {
 
   public motionState: HeroMotionState = 'reposo';
   public isFlying = false;
+  public isSwimming = false;
   public speedLevel: FlightSpeedLevel = GAMEPLAY_CONFIG.flight.defaultLevel;
   public isGrounded = true;
   public currentSurface: SurfaceType = 'concrete';
@@ -98,6 +100,7 @@ export class PlayerController {
   private readonly opticBlast: OpticBlastEffect;
   public readonly opticBurns: OpticBurns;
   private readonly opticTrace: OpticTrace;
+  private readonly aimAssist: AimAssist;
   private readonly opticAim = new THREE.Vector3();
   private readonly opticToTarget = new THREE.Vector3();
   private opticSurface: SurfaceType | null = null;
@@ -261,6 +264,7 @@ export class PlayerController {
     this.opticBlast = new OpticBlastEffect(scene);
     this.opticBurns = new OpticBurns(scene,collision);
     this.opticTrace = new OpticTrace(collision);
+    this.aimAssist = new AimAssist(enemies,collision);
   }
 
   private computeHeroQuat(up: THREE.Vector3, fwd: THREE.Vector3, out: THREE.Quaternion): THREE.Quaternion {
@@ -319,6 +323,7 @@ export class PlayerController {
     this.lockedTarget = null;
     this.laserActive = false;
     this.isFlying = flying;
+    this.isSwimming = false;
     this.blockedStrikeTime = 0;
     this.blockedFlightCollider = null;
     this.collisionCooldown = 0;
@@ -359,6 +364,9 @@ export class PlayerController {
 
   public clearInputs(): void {
     this.keys.clear();
+    this.aimAssist.releaseLaser();
+    this.aimAssist.meleeTarget = null;
+    this.aimAssist.meleeObject = null;
     this.bufferedStrike=null;
     this.laserActive = false;
     this.gamepadLaserHeld = false;
@@ -438,12 +446,13 @@ export class PlayerController {
       this.handleShieldIntercept(this.position.clone().addScaledVector(this.heroUp, 1.2), amount);
       return;
     }
-    this.heroHp = Math.max(0, this.heroHp - amount);
-    this.velocity.addScaledVector(knockDir, 7.5);
-    this.triggerHitReaction(knockDir, 0.28);
+    const damage = Math.max(1, Math.round(amount * .45));
+    this.heroHp = Math.max(0, this.heroHp - damage);
+    this.velocity.addScaledVector(knockDir, Math.min(3.6, 1.1 + .23 * damage));
+    this.triggerHitReaction(knockDir, 0.17);
     this.lastCombatTime = performance.now() / 1000;
     this.sound.playHardCollision();
-    this.cameraRig.addShake(0.3, settings);
+    this.cameraRig.addShake(0.13, settings);
     if (this.heroHp <= 0) {
       this.callbacks.onDowned?.();
       this.heroHp = this.heroMaxHp;
@@ -555,6 +564,7 @@ export class PlayerController {
     }
 
     if (this.keybinds.isActionCode('jumpAscend', code) && !this.isFlying) {
+      if (this.isSwimming) return;
       if (!this.canCancelImpactRecovery() || this.combatState !== 'none' || this.isChargingThrow) return;
       this.impactRecoveryTimer = 0;
       if (this.isGrounded) {
@@ -672,6 +682,7 @@ export class PlayerController {
 
   private startTakeoff(): void {
     const wasGrounded = this.isGrounded;
+    this.isSwimming = false;
     this.isFlying = true;
     this.isGrounded = false;
     this.groundSupportColliderId = null;
@@ -696,8 +707,7 @@ export class PlayerController {
       this.sound.playTakeoff(1.0);
     } else {
       this.takeoffTimer = 0;
-      const desiredRad = Math.max(vRad * 0.25, GAMEPLAY_CONFIG.flight.airCatchMinUpVel);
-      this.velocity.addScaledVector(this.heroUp, desiredRad - vRad);
+      // The flight controller arrests a fall over several steps, retaining entry momentum.
       const tanSpeed = this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -this.velocity.dot(this.heroUp)).length();
       this.motionState = tanSpeed > 3.5 ? 'vuelo_desplazamiento' : 'vuelo_estacionario';
       this.sound.playTakeoff(0.7);
@@ -705,26 +715,12 @@ export class PlayerController {
   }
 
   private getAttackDirectionAndLunge(lungeSpeed: number): THREE.Vector3 {
-    const nearEnemy = this.lockedTarget ?? this.enemies.findNearestTarget(this.position, 8.5);
-    if (nearEnemy && !this.isAiming) {
-      const targetPos = nearEnemy.position.clone().addScaledVector(nearEnemy.up, nearEnemy.kind === 'robot_heavy' ? 0.5 : 0);
-      const toE = targetPos.sub(this.position);
-      const dist = toE.length();
-      if (dist > 0.1) {
-        toE.normalize();
-        const tan = toE.clone().addScaledVector(this.heroUp, -toE.dot(this.heroUp));
-        if (tan.lengthSq() > 1e-4) this.heroForward.copy(tan).normalize();
-        if (dist > 1.8) {
-          this.velocity.addScaledVector(toE, Math.min(lungeSpeed, dist * 3.4));
-        }
-        this.attackDirection.copy(toE);
-        return toE;
-      }
-    }
-    const fwd = this.isFlying ? this.cameraRig.getLookDirection(new THREE.Vector3()) : this.cameraRig.getFlatForward(new THREE.Vector3());
+    const origin = this.position.clone().addScaledVector(this.heroUp, 1.15);
+    const fwd = this.isFlying || this.isAiming ? this.cameraRig.getLookDirection() : this.cameraRig.getFlatForward();
+    this.aimAssist.melee(origin,fwd,this.lockedTarget);
     const tan = fwd.clone().addScaledVector(this.heroUp, -fwd.dot(this.heroUp));
     if (tan.lengthSq() > 1e-4) this.heroForward.copy(tan).normalize();
-    this.velocity.addScaledVector(fwd, lungeSpeed * 0.55);
+    this.velocity.addScaledVector(fwd, lungeSpeed * (this.aimAssist.meleeTarget ? .85 : .55));
     this.attackDirection.copy(fwd);
     return fwd;
   }
@@ -782,8 +778,13 @@ export class PlayerController {
     this.laserHeat = THREE.MathUtils.clamp(this.laserHeat + dt * (this.laserActive ? 0.22 : -0.3), 0, 1);
     if (this.laserHeat >= 1) { this.laserOverheated = true; this.laserActive = false; }
     this.sound.setOpticBlast(this.laserActive, Math.min(1,this.laserElapsed / 0.3));
-    if (!this.laserActive) { this.laserTick = 0; this.laserElapsed = 0; this.opticBlast.hide(); return; }
-    this.laserElapsed += dt;
+    if (!this.laserActive) {
+      this.laserTick = this.laserElapsed = 0;
+      this.opticBlast.hide();
+      const preview = this.isAiming && !this.lockedTarget && !this.heldItem && !this.laserOverheated
+        && !this.isChargingJump && !this.isImpactDiving && this.combatState === 'none';
+      if (!preview) { this.aimAssist.releaseLaser();return; }
+    } else this.laserElapsed += dt;
     // Pose-local eye socket, transformed by authoritative fixed-step root.
     // Render interpolation must never move the physics emitter.
     this.hero.root.updateMatrixWorld(true);
@@ -791,13 +792,20 @@ export class PlayerController {
     const start = this.laserOrigin.copy(socket).applyQuaternion(this.heroQuat).add(this.position);
     const camera = this.cameraRig.camera;
     const aimPoint = this.opticAim;
-    if (this.lockedTarget) aimPoint.copy(this.targetCenter(this.lockedTarget));
+    if (this.lockedTarget) {
+      this.aimAssist.releaseLaser();
+      aimPoint.copy(this.targetCenter(this.lockedTarget));
+    }
     else {
       const cameraDir = camera.getWorldDirection(this.opticToTarget);
-      const cameraHit = this.opticTrace.cast(camera.position,cameraDir,true);
+      const cameraHit = this.opticTrace.cast(camera.position,cameraDir,true,
+        this.laserActive ? OPTIC_RANGE_M : LASER_ASSIST_REACH + camera.position.distanceTo(start));
       const sight = this.enemies.raycastColossus(camera.position,cameraDir,cameraHit.distance);
       aimPoint.copy(sight?.point ?? cameraHit.point);
+      if (sight) this.aimAssist.releaseLaser();
+      else this.aimAssist.laser(this.cameraRig,start,cameraDir,aimPoint,dt);
     }
+    if (!this.laserActive) return;
     const dir = this.laserDirection.subVectors(aimPoint, start).normalize();
     // Turn before emitting; firing backward through the head is never valid.
     const tangent = dir.clone().addScaledVector(this.heroUp,-dir.dot(this.heroUp));
@@ -857,8 +865,12 @@ export class PlayerController {
     this.opticBlast.update(start, this.laserEnd, this.laserContact, Math.min(1, this.laserElapsed / 0.3), this.laserElapsed,this.opticSurface);
   }
 
+  public get trackingAim(): boolean { return this.aimAssist.laserTarget !== null; }
+
   public getOpticStateForQa() {
     return { origin: this.laserOrigin.toArray(), end: this.laserEnd.toArray(), contact: this.laserContact,
+      assistedTarget: this.aimAssist.laserTarget?.id ?? null, correctionDeg: this.aimAssist.laserCorrection,
+      meleeTarget: this.aimAssist.meleeTarget?.id ?? null, meleeObject: this.aimAssist.meleeObject, meleeCorrectionDeg: this.aimAssist.meleeCorrection,
       range:OPTIC_RANGE_M, collider:this.opticCollider, surface:this.opticSurface, burns:this.opticBurns.snapshot(),
       visualOrigin: this.opticBlast.muzzlePosition.toArray(), visualEnd: this.opticBlast.endPosition.toArray() };
   }
@@ -924,15 +936,32 @@ export class PlayerController {
     const tan = fwd.clone().addScaledVector(this.heroUp, -fwd.dot(this.heroUp));
     if (tan.lengthSq() > 1e-4) this.heroForward.copy(tan).normalize();
     this.attackDirection.copy(fwd);
-    this.velocity.copy(fwd).multiplyScalar(this.isFlying ? 48 : 34);
+    const along = this.velocity.dot(fwd);
+    const impulse = this.isFlying ? 48 : 34;
+    this.velocity.addScaledVector(fwd, Math.max(impulse - along, impulse * .32));
     this.sound.playTakeoff(0.8);
     this.vfx.spawnShockwave(this.position.clone().addScaledVector(this.heroUp, 1), 2.8, this.hero.heroId === 'H02' ? 0x20e39b : 0xe4edf5, false, 0.28);
+  }
+
+  private punchLooseObject(id: string | null, origin: THREE.Vector3, strike: THREE.Vector3,
+    radius: number, forward: THREE.Vector3, impulse: number): boolean {
+    const body=id && this.collision.getBoxById(id);
+    if (!body || (body.tag!=='crate' && body.tag!=='prop' && body.tag!=='debris')) return false;
+    const contact=strike.clone().sub(body.origin).applyQuaternion(body.invQuat);
+    contact.set(THREE.MathUtils.clamp(contact.x,body.minX,body.maxX),
+      THREE.MathUtils.clamp(contact.y,body.minY,body.maxY),THREE.MathUtils.clamp(contact.z,body.minZ,body.maxZ));
+    contact.applyQuaternion(body.quat).add(body.origin);
+    if(contact.distanceToSquared(strike)>radius*radius) return false;
+    const line=this.collision.raycastSolid(origin,contact);
+    if(line.colliderId && line.colliderId!==id && origin.distanceTo(contact)-line.distance>.025) return false;
+    return this.destructibles.applyPushToProp(body.id,forward,impulse);
   }
 
   private resolveCombatHit(kind: 'light' | 'charged' | 'rush'): void {
     const atkId = `hero_atk_${++this.attackCounter}`;
     const fwd = this.attackDirection.clone().normalize();
-    const strikeCenter = this.position.clone().addScaledVector(this.heroUp, 1.15).addScaledVector(fwd, 1.9);
+    const origin = this.position.clone().addScaledVector(this.heroUp,1.15);
+    const strikeCenter = origin.clone().addScaledVector(fwd,1.9);
 
     const cfg = GAMEPLAY_CONFIG.combat;
     const finisher=kind==='light'&&this.comboStep===3;
@@ -944,7 +973,7 @@ export class PlayerController {
     const radius = kind === 'light' ? 2.4 : 3.2;
 
     this.npcs.applyImpulseAt(strikeCenter, fwd.clone().multiplyScalar(kind === 'light' ? 6 : 15).addScaledVector(this.heroUp, 3), radius);
-    const eHits = this.enemies.applyAreaStrike(strikeCenter, fwd, radius, damage*damageScale, knock*knockScale, atkId, kind !== 'light'||finisher);
+    const eHits = this.enemies.applyAreaStrike(strikeCenter, fwd, radius, damage*damageScale, knock*knockScale, atkId, kind !== 'light'||finisher, true);
     const dHits = this.destructibles.applyImpactDamage({
       source: 'player',
       pos: strikeCenter,
@@ -963,7 +992,8 @@ export class PlayerController {
       }
     }
 
-    if (eHits > 0 || dHits > 0) {
+    const pushed = kind !== 'rush' && this.punchLooseObject(this.aimAssist.meleeObject,origin,strikeCenter,radius,fwd,force);
+    if (eHits > 0 || dHits > 0 || pushed) {
       this.comboCount += eHits;
       this.lastCombatTime = performance.now() / 1000;
       this.npcs.notifyThreat(strikeCenter, 26);
@@ -1017,6 +1047,16 @@ export class PlayerController {
       }
     }
 
+    const opponent = this.enemies.findNearestGrabbableEnemy(pushPos, bestDist, true);
+    if (opponent) {
+      const impulse = fwd.clone().multiplyScalar(GAMEPLAY_CONFIG.superStrength.pushImpulse)
+        .addScaledVector(this.heroUp, opponent.enemy.colossus ? 7 : 4);
+      opponent.enemy.throwAttackId = `hero_push_${++this.attackCounter}`;
+      this.enemies.onReleasedEnemy(opponent.enemy, impulse, true);
+      this.sound.playPunch(false);
+      this.vfx.spawnShockwave(pushPos, opponent.enemy.colossus ? 4 : 2, 0xe2e8f0, false, .25);
+      return;
+    }
     if (!bestCol) return;
     if (bestCol.tag === 'vehicle') {
       if (this.vehicles.applyPushFromHero(bestCol.id, fwd, GAMEPLAY_CONFIG.superStrength.pushImpulse)) {
@@ -1044,11 +1084,10 @@ export class PlayerController {
     }
     if (best) return best;
 
-    const grabEnemy = this.enemies.findNearestGrabbableEnemy(this.position, bestD);
+    const grabEnemy = this.enemies.findNearestGrabbableEnemy(heroCenter, bestD, requireClearPath);
     if (grabEnemy) {
-      const d = grabEnemy.position.distanceTo(this.position);
-      bestD = d;
-      best = { label: `${grabEnemy.name} (vulnerable)`, kind: 'enemy', ref: grabEnemy, dist: d };
+      bestD = grabEnemy.distance;
+      best = { label: `Levantar ${grabEnemy.enemy.name}`, kind: 'enemy', ref: grabEnemy.enemy, dist: bestD };
     }
 
     for (const v of this.vehicles.vehicles) {
@@ -1103,6 +1142,7 @@ export class PlayerController {
     } else if (found.kind === 'enemy') {
       const e = found.ref as EnemyUnit;
       this.enemies.onGrabbedEnemy(e);
+      if (this.lockedTarget === e) this.lockedTarget = null;
       this.heldItem = { kind: 'enemy', ref: e };
     } else if (found.kind === 'civilian') {
       const civ = found.ref as NpcAgent;
@@ -1143,7 +1183,7 @@ export class PlayerController {
     if (item.kind === 'enemy') {
       const half = item.ref.height / 2;
       this._carryHalf.set(item.ref.radius, half, item.ref.radius);
-      return { origin: item.ref.position, originOffsetY: item.ref.kind === 'robot_heavy' ? half : half - 0.5 };
+      return { origin: item.ref.position, originOffsetY: item.ref.colossus || item.ref.kind === 'robot_heavy' ? half : half - 0.5 };
     }
     if (item.kind === 'vehicle') {
       const v = item.ref;
@@ -1184,6 +1224,7 @@ export class PlayerController {
   }
 
   private getCarryContacts(item: HeldItem): CarryContacts | undefined {
+    if (item.kind === 'enemy' && item.ref.colossus) return item.ref.colossus.soleGrip;
     if (this.isShielding || this.hero.heroId === 'H02') return undefined;
     return item.kind === 'vehicle' || item.kind === 'prop' ? item.ref.carryContacts : undefined;
   }
@@ -1254,7 +1295,7 @@ export class PlayerController {
     if (!this.heldItem) return 1;
     if (this.heldItem.kind === 'vehicle') return this.heldItem.ref.mass;
     if (this.heldItem.kind === 'prop') return this.heldItem.ref.mass;
-    if (this.heldItem.kind === 'enemy') return 1.3;
+    if (this.heldItem.kind === 'enemy') return this.heldItem.ref.colossus ? 9 : 1.3;
     return 0.6;
   }
 
@@ -1380,7 +1421,7 @@ export class PlayerController {
   }
 
   private waterSupport(): WaterSupport {
-    return this.isFlying || this.isImpactDiving || getWaterDepth(this.position) > 0.4 ? 'seabed' : 'surface';
+    return 'seabed';
   }
 
   private locomotionSupport(position: THREE.Vector3, step: number) {
@@ -1616,6 +1657,7 @@ export class PlayerController {
       {
         lockTarget: this.lockedTarget ? this.targetCenter(this.lockedTarget) : null,
         heroPos: this._renderPos,
+        isSwimming: this.isSwimming,
         heroVel: this.velocity,
         isFlying: this.isFlying,
         flightZone: this.getFlightZone(),
@@ -1623,6 +1665,7 @@ export class PlayerController {
         isInCombat: this.isInCombat,
         isHoldingProp: this.heldItem !== null,
         heldHalfHeight,
+        carriedColossusHeight: held?.kind === 'enemy' && held.ref.colossus ? held.ref.height : 0,
         heldColliderId: held?.kind === 'vehicle' || held?.kind === 'prop' ? held.ref.colliderId : held?.kind === 'civilian' ? `npc_${held.ref.id}` : null,
         speedNorm: spdNorm,
         fovBoost: flightFov + boostFov,
@@ -1726,6 +1769,7 @@ export class PlayerController {
     const camRightFlat = this.cameraRig.getFlatRight(this._camRightFlat);
     const camLook3D = this.cameraRig.getLookDirection(this._camLook3D);
     const hasMoveAxis = Math.abs(moveF) > 0.01 || Math.abs(moveR) > 0.01;
+    const swimDepth = this.isFlying || this.isImpactDiving ? 0 : getWaterDepth(this.position);
 
     if (this.impactRecoveryTimer > 0 && this.canCancelImpactRecovery() && (hasMoveAxis || this.isFlying)) {
       this.impactRecoveryTimer = 0;
@@ -1799,7 +1843,7 @@ export class PlayerController {
 
       const cfg = flightCfg.levels[this.speedLevel - 1];
       this.isBraking = this.keybinds.isActionDown('airBrake', this.keys) || gp.brakeHeld;
-      this.isBoosting = !this.isBraking && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
+      this.isBoosting = !this.isBraking && !this.isAiming && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
       this.flightBrakePoseSec = this.isBraking
         ? Math.max(0, this.flightBrakePoseSec - dt,
           flightCfg.brakePoseHoldSec * THREE.MathUtils.smoothstep(this.velocity.length(), 4, 24))
@@ -1809,7 +1853,9 @@ export class PlayerController {
         (this.keybinds.isActionDown('jumpAscend', this.keys) || gp.ascendHeld ? 1 : 0) -
         (this.keybinds.isActionDown('descend', this.keys) || gp.descendHeld ? 1 : 0);
 
-      const hasDirectionalInput = hasMoveAxis || ascend !== 0;
+      // Shift alone thrusts along the view. Explicit movement still permits strafing.
+      const thrustForward = this.isBoosting && !hasMoveAxis && ascend === 0 ? 1 : moveF;
+      const hasDirectionalInput = hasMoveAxis || ascend !== 0 || thrustForward !== 0;
       this.flightInputHoldTime = hasDirectionalInput ? Math.min(1, this.flightInputHoldTime + dt) : 0;
 
       if (this.isBoosting && hasDirectionalInput) {
@@ -1829,7 +1875,7 @@ export class PlayerController {
         if (this.velocity.lengthSq() < 0.04) this.velocity.set(0, 0, 0);
       } else if (this.combatState !== 'rush' && this.combatState !== 'dodge') {
         this._wishDir.set(0, 0, 0);
-        this._wishDir.addScaledVector(camFwdFlat, moveF);
+        this._wishDir.addScaledVector(camFwdFlat, thrustForward);
         this._wishDir.addScaledVector(camRightFlat, moveR);
         // Project onto heroUp tangent plane cleanly
         this._wishDir.addScaledVector(this.heroUp, -this._wishDir.dot(this.heroUp));
@@ -1865,6 +1911,10 @@ export class PlayerController {
           : THREE.MathUtils.clamp(lookClimb, -vertSpdMax * 1.35, vertSpdMax * 1.35);
         if (this.takeoffTimer > 0 && ascend >= 0 && targetRad < flightCfg.takeoffUpVel * 0.55) {
           targetRad = flightCfg.takeoffUpVel * 0.72;
+        }
+        if(targetRad>0) {
+          const room=PLANET_RADIUS+phys.maxFlightAltitude-this.position.length();
+          targetRad*=THREE.MathUtils.clamp(room/65,0,1);
         }
 
         const vRad = this.velocity.dot(this.heroUp);
@@ -1944,7 +1994,7 @@ export class PlayerController {
           struckFace = true;
           attackId ??= `pierce_${++this.attackCounter}`;
           const broken = this.destructibles.applyImpactDamage({
-            source: 'player', pos: contact.point, dir: this.velocity.clone().normalize(), radius: 0.75,
+            source: 'player', pos: contact.point, dir: this.velocity.clone().normalize(), radius: 0.75, perforate: true,
             force: Math.min(240, normalSpeed * 2.8), speed: normalSpeed, attackId,
           }, contact.colliderId, this.breachFragments);
           if (!broken || this.collision.getBoxById(contact.colliderId)) {
@@ -1978,6 +2028,7 @@ export class PlayerController {
             const impactId = `flyhit_${++this.attackCounter}`;
             if (!struckFace && !(this.blockedStrikeTime > 0 && this.blockedFlightCollider === hit.hitColliderId)) this.destructibles.applyImpactDamage({
               source: 'player',
+              perforate: true,
               pos: hit.firstSolid?.point ?? this.position.clone().addScaledVector(this.heroUp, 1),
               dir: this.velocity.clone().normalize(),
               radius: 2.0,
@@ -2045,15 +2096,49 @@ export class PlayerController {
         this.trailTimer = 0;
         this.vfx.emitFlightTrail(this.position.clone().addScaledVector(this.heroUp, 1.0), this.velocity, this.hero.heroId, spdNorm);
       }
+    } else if (swimDepth > (this.isSwimming ? .18 : .70)
+      && this.locomotionSupport(this.position, .18).radius < this.position.length() + swimDepth - .75) {
+      this.isSwimming = true;
+      this.isGrounded = false;
+      this.groundSupportColliderId = null;
+      this.isChargingJump = false;
+      this.jumpBufferTimer = this.coyoteTimer = 0;
+      this.boostRamp = 0;
+      this.currentSurface = 'water';
+      this.isBraking = this.keybinds.isActionDown('airBrake', this.keys) || gp.brakeHeld;
+      this.isBoosting = hasMoveAxis && !this.isBraking && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
+      const ascend = Number(this.keybinds.isActionDown('jumpAscend', this.keys) || gp.ascendHeld)
+        - Number(this.keybinds.isActionDown('descend', this.keys) || gp.descendHeld);
+      const depth = swimDepth;
+      const radial = this.velocity.dot(this.heroUp);
+      this._wishDir.copy(camFwdFlat).multiplyScalar(moveF).addScaledVector(camRightFlat, moveR).clampLength(0,1);
+      this._velTan.copy(this.velocity).addScaledVector(this.heroUp,-radial);
+      const speed = this.isBraking ? 0 : this.isBoosting ? 8 : 3.3;
+      this._velTan.lerp(this._wishDir.multiplyScalar(speed), 1 - Math.exp(-(this.isBraking ? 8 : 2.0) * dt));
+      // Passive buoyancy returns the shoulders to the surface; drag absorbs fall energy on entry.
+      const lift=1-THREE.MathUtils.smoothstep(depth,1.45,2.15);
+      const waveRise=lift>0 ? getWaterRiseSpeed(this.position,this._velTan)*lift : 0;
+      const buoyancy=waveRise+THREE.MathUtils.clamp((depth-1.06)*2.5,-2.2,1.25);
+      const vertical = (ascend > 0 ? 3.2 * THREE.MathUtils.smoothstep(depth, .96, 1.8) : ascend * 3.0) + buoyancy;
+      this.velocity.copy(this._velTan).addScaledVector(this.heroUp,THREE.MathUtils.lerp(radial,vertical,1 - Math.exp(-3.1 * dt)));
+      const hit = this.collision.sweepMove(this.position,this._delta.copy(this.velocity).multiplyScalar(dt),
+        phys.heroRadius,phys.heroHeight,undefined,true,'seabed');
+      this.position.copy(hit.position);
+      if (hit.hitSolid || hit.hitGround) this.velocity.addScaledVector(hit.normal, -Math.min(0,this.velocity.dot(hit.normal)));
+      getUpAt(this.position,this.heroUp);
+      if (hasMoveAxis && this._velTan.lengthSq() > .1) this.turnOnGround(this._velTan, 6, dt);
+      this.strideCycles += dt * (.38 + .12 * this._velTan.length());
+      this.motionState = this.combatState === 'light' ? 'golpe_ligero' : this.combatState === 'charged' ? 'golpe_cargado' : 'natacion';
     } else {
       // ============ SPHERICAL GROUND MOVEMENT ============
+      this.isSwimming = false;
       this.isBraking = false;
       this.boostRamp = 0;
       const isSlowWalk = this.keybinds.isActionDown('walkSlow', this.keys);
       const backpedaling = this.isGrounded && moveF < -0.14;
       const isSprint = !isSlowWalk && !backpedaling && !this.isAiming
         && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
-      this.isBoosting = isSprint;
+      this.isBoosting = isSprint && hasMoveAxis;
 
       const massSlowdown = this.heldItem ? 1 / (0.85 + this.carryEffort(this.getHeldMass() ?? 0.4) * 0.16) : 1;
       const maxGroundSpd = (isSlowWalk || backpedaling ? groundCfg.walkSpeed : isSprint ? groundCfg.sprintSpeed : groundCfg.runSpeed)
@@ -2079,7 +2164,7 @@ export class PlayerController {
       if (this.combatState === 'none') {
         const curDot = this._velTan.dot(this._wishDir);
         const rate = !this.isGrounded
-          ? groundCfg.airControlRate
+          ? (hasInput ? groundCfg.airControlRate : .08)
           : !hasInput
             ? groundCfg.groundBrakeRate
             : curDot < -0.25
@@ -2089,15 +2174,15 @@ export class PlayerController {
         const tX = hasInput ? this._wishDir.x * maxGroundSpd * analogMag : 0;
         const tY = hasInput ? this._wishDir.y * maxGroundSpd * analogMag : 0;
         const tZ = hasInput ? this._wishDir.z * maxGroundSpd * analogMag : 0;
-        this._velTan.x = THREE.MathUtils.lerp(this._velTan.x, tX, alpha);
-        this._velTan.y = THREE.MathUtils.lerp(this._velTan.y, tY, alpha);
-        this._velTan.z = THREE.MathUtils.lerp(this._velTan.z, tZ, alpha);
+        const change = this._delta.set(tX,tY,tZ).sub(this._velTan).multiplyScalar(alpha);
+        if (!this.isGrounded && hasInput) change.clampLength(0, 13 * dt);
+        this._velTan.add(change);
         if (!hasInput && this._velTan.lengthSq() < 0.01) {
           this._velTan.set(0, 0, 0);
         }
       }
 
-      vRad -= phys.gravity * dt;
+      vRad -= groundCfg.fallGravity * dt;
       if (vRad < -phys.maxFallSpeed) vRad = -phys.maxFallSpeed;
       this.velocity.copy(this._velTan).addScaledVector(this.heroUp, vRad);
 
@@ -2112,6 +2197,8 @@ export class PlayerController {
       const hit = this.collision.sweepMove(this.position, this._delta, phys.heroRadius, phys.heroHeight, undefined, true, this.waterSupport());
       this.position.copy(hit.position);
       getUpAt(this.position, this.heroUp);
+      if (!prevGrounded && !hit.hitSolid && !hit.hitGround)
+        this.velocity.applyQuaternion(this._invQuat.setFromUnitVectors(this._prevUp,this.heroUp));
 
       if (hit.hitSolid && hit.hitTag === 'vehicle' && hit.hitColliderId) {
         const spd = this._velTan.length();
@@ -2227,7 +2314,8 @@ export class PlayerController {
     // The open basins extend well below sea level. Only recover if actually below their bed.
     const radialDistance = this.position.length();
     if (!Number.isFinite(radialDistance) || (radialDistance < PLANET_RADIUS - 30
-      && radialDistance < PLANET_RADIUS + getPlanetElevation(this.heroUp) - 3)) {
+      && radialDistance < PLANET_RADIUS + getPlanetElevation(this.heroUp) - 3
+      && !terrainDamage.tunnelSection(this.position,this.heroUp,.2))) {
       this.spawnAt(getCentralStartWorldPos(), Math.PI, false);
       return;
     }
@@ -2276,7 +2364,7 @@ export class PlayerController {
       const grabKey = this.keybinds.formatCode(this.keybinds.bindings.grabCatch);
       const pushKey = this.keybinds.formatCode(this.keybinds.bindings.pushProp);
       this.grabPrompt = near ? `[${grabKey}] ${near.label}` : null;
-      this.pushPrompt = near && (near.kind === 'vehicle' || near.kind === 'prop') ? `[${pushKey}] Empujar` : null;
+      this.pushPrompt = near && (near.kind === 'vehicle' || near.kind === 'prop' || near.kind === 'enemy') ? `[${pushKey}] Empujar` : null;
     }
   }
 }
