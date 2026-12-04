@@ -28,7 +28,7 @@ async function open(candidateUrl) {
 async function v49Case(model, object) {
   const candidateUrl = new URL(url);
   candidateUrl.searchParams.set('v49', '1');
-  if (model === 'h01-rig') candidateUrl.searchParams.set('hero', 'rig');
+  candidateUrl.searchParams.set('hero', model === 'h01-rig' ? 'rig' : 'procedural');
   const page = await open(candidateUrl.toString());
   await page.waitForFunction(() => window.__IMPACT_DEMO__.getState().screen === 'playing');
   if (model === 'h01-rig') {

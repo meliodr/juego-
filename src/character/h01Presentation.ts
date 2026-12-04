@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { CarryContacts } from '../types';
 import { ArmGrip } from './armGrip';
+import { fitH01Undersuit } from './h01SuitFit';
 
 type Drivers = Record<'spine' | 'chest' | 'head' | 'leftShoulder' | 'rightShoulder' |
   'leftElbow' | 'rightElbow' | 'leftHip' | 'rightHip' | 'leftKnee' | 'rightKnee', THREE.Group>;
@@ -32,6 +33,10 @@ export class H01Presentation {
   private readonly handBones: THREE.Bone[];
   private readonly gripArms: Array<{upper: THREE.Bone; lower: THREE.Bone; palm: THREE.Object3D}>;
   private readonly armGrip = new ArmGrip();
+  private readonly torsoSeam: THREE.Bone;
+  private readonly faceSeam: THREE.Bone;
+  private readonly faceHead: THREE.Bone;
+  private readonly suitFit: ReturnType<typeof fitH01Undersuit>;
   private driverSet: Drivers | null = null;
 
   private constructor(scene: THREE.Group) {
@@ -59,6 +64,10 @@ export class H01Presentation {
     skins.sort((a,b) => a.skeleton.bones.length - b.skeleton.bones.length);
     const [body, face] = skins;
     const bodyBone = (name: string) => this.requireBone(body, name);
+    this.torsoSeam = bodyBone('spine_05');
+    this.faceSeam = this.requireBone(face, 'spine_05');
+    this.faceHead = this.requireBone(face, 'head');
+    this.suitFit = fitH01Undersuit(scene);
     this.handBones = [bodyBone('hand_r'), bodyBone('hand_l')];
     this.gripArms = ['r', 'l'].map((side, index) => {
       const hand = this.handBones[index];
@@ -136,11 +145,12 @@ export class H01Presentation {
     }
   }
 
-  pose(heroRoot: THREE.Object3D, grounded: boolean):void {
+  pose(heroRoot: THREE.Object3D, groundContact: number):void {
     this.model.position.y = -0.99;
     for (const map of this.mappings) map.bone.quaternion.copy(map.bind);
     heroRoot.updateMatrixWorld(true);
     for (const map of this.mappings) {
+      if (map.bone === this.faceHead) this.alignNeckSeam();
       map.driver.getWorldQuaternion(this.driverPose);
       map.bone.parent!.getWorldQuaternion(this.invParent).invert();
       if (map.child) {
@@ -155,13 +165,23 @@ export class H01Presentation {
       map.bone.quaternion.copy(this.world).premultiply(this.invParent).normalize();
       map.bone.updateMatrixWorld(true);
     }
-    if (grounded) {
+    if (groundContact > 0) {
       const lowest = Math.min(...this.soleSockets.map(sole => heroRoot.worldToLocal(sole.getWorldPosition(new THREE.Vector3())).y));
       // Plant the lowest foot near the capsule floor. Limit correction during exaggerated action poses.
       const correction = THREE.MathUtils.clamp(0.014 - lowest, -0.27, 0.29);
-      this.model.position.y += correction;
+      this.model.position.y += correction * groundContact;
       this.model.updateMatrixWorld(true);
     }
+  }
+
+  private alignNeckSeam(): void {
+    // The face export has different lower spine proportions. Anchor its collar chain
+    // at the same world transform that drives the rigid chest and shoulder yoke.
+    const parent = this.faceSeam.parent!;
+    this.faceSeam.position.copy(parent.worldToLocal(this.torsoSeam.getWorldPosition(this.a)));
+    parent.getWorldQuaternion(this.invParent).invert();
+    this.faceSeam.quaternion.copy(this.torsoSeam.getWorldQuaternion(this.world)).premultiply(this.invParent).normalize();
+    this.faceSeam.updateMatrixWorld(true);
   }
 
   poseGripping(contacts: CarryContacts, body: THREE.Quaternion): void {
@@ -183,6 +203,10 @@ export class H01Presentation {
     const local = (part:THREE.Object3D) => heroRoot.worldToLocal(part.getWorldPosition(new THREE.Vector3())).toArray();
     return {
       triangles:this.triangles, joints:this.joints,
+      suitFit: {
+        ...this.suitFit,
+        seamErrorM: this.torsoSeam.getWorldPosition(this.a).distanceTo(this.faceSeam.getWorldPosition(this.b)),
+      },
       eyes:this.eyeSockets.map(local), hands:this.handBones.map(local), soles:this.soleSockets.map(local),
     };
   }

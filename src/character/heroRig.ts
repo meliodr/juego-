@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { getProceduralTextures } from '../graphics/textures';
 import { CarryContacts, HeroId, HeroMotionState } from '../types';
 import { ArmGrip } from './armGrip';
@@ -8,15 +9,22 @@ declare const __H01_MODEL_AVAILABLE__: boolean;
 
 export interface HeroAnimInput {
   state: HeroMotionState;
+  isFlying: boolean;
+  isGrounded: boolean;
   speedActual: number;
-  maxFlightSpeed: number;
   horizontalSpeed: number;
   verticalSpeed: number;
   turnRate: number;
+  flightBoost: number;
+  localLateral: number;
+  localForward: number;
   takeoffT: number;
+  airCatchT: number;
   landingT: number;
   landingIntensity: 'soft' | 'fast' | 'impact';
   combatT: number; // 0..1 progress of active strike/dodge/rush
+  dodgeSide: number;
+  dodgeForward: number;
   comboStep: number;
   groundSlope: number; // forward terrain slope radians
   isImpactDiving: boolean;
@@ -46,8 +54,10 @@ interface JointRig {
   rightPalm: THREE.Object3D;
   leftHip: THREE.Group;
   leftKnee: THREE.Group;
+  leftBoot: THREE.Mesh<THREE.BoxGeometry>;
   rightHip: THREE.Group;
   rightKnee: THREE.Group;
+  rightBoot: THREE.Mesh<THREE.BoxGeometry>;
 }
 
 export class HeroCharacter {
@@ -62,8 +72,9 @@ export class HeroCharacter {
   private h01Loading: Promise<boolean> | null = null;
   private h01Error: string | null = null;
   private useRiggedH01 = false;
-  private plantedPose = true;
+  private groundContact = 1;
   private readonly armGrip = new ArmGrip();
+  private readonly soleCorner = new THREE.Vector3();
   private walkPhase = 0;
   private smoothPitch = 0;
   private smoothBank = 0;
@@ -164,7 +175,7 @@ export class HeroCharacter {
     const angle = head.quaternion.angleTo(desired);
     head.quaternion.slerp(desired,angle > 1.2 ? 1.2 / angle : 1);
     this.root.updateMatrixWorld(true);
-    if (this.h01Presentation?.model.visible) this.h01Presentation.pose(this.root, this.plantedPose);
+    if (this.h01Presentation?.model.visible) this.h01Presentation.pose(this.root, this.groundContact);
   }
 
   private buildSpectralHand(): void {
@@ -532,7 +543,7 @@ export class HeroCharacter {
     const [rightShoulder, rightElbow, rightPalm] = buildArm(1);
 
     // LEGS (Hip -> Thigh -> Knee -> Shin -> Integrated Boot)
-    const buildLeg = (side: -1 | 1): [THREE.Group, THREE.Group] => {
+    const buildLeg = (side: -1 | 1) => {
       const hip = new THREE.Group();
       hip.position.set(side * 0.115, -0.08, 0);
 
@@ -562,11 +573,11 @@ export class HeroCharacter {
 
       hip.add(knee);
       pelvis.add(hip);
-      return [hip, knee];
+      return [hip, knee, boot] as const;
     };
 
-    const [leftHip, leftKnee] = buildLeg(-1);
-    const [rightHip, rightKnee] = buildLeg(1);
+    const [leftHip, leftKnee, leftBoot] = buildLeg(-1);
+    const [rightHip, rightKnee, rightBoot] = buildLeg(1);
 
     return {
       group,
@@ -584,8 +595,10 @@ export class HeroCharacter {
         rightPalm,
         leftHip,
         leftKnee,
+        leftBoot,
         rightHip,
         rightKnee,
+        rightBoot,
       },
     };
   }
@@ -599,11 +612,37 @@ export class HeroCharacter {
     return hipOff + thigh * Math.cos(hipX) + shin * Math.cos(hipX + kneeX) + bootSole;
   }
 
-  /** Expressive procedural animation across all hero states with ground-locked stride & smooth blends */
+  private getLowestBootY(): number {
+    const j = this.joints;
+    let lowest = Infinity;
+    for (const [hip, knee, boot] of [[j.leftHip, j.leftKnee, j.leftBoot], [j.rightHip, j.rightKnee, j.rightBoot]] as const) {
+      const { width, height, depth } = boot.geometry.parameters;
+      for (const x of [-width / 2, width / 2]) {
+        for (const z of [-depth / 2, depth / 2]) {
+          this.soleCorner.set(x, -height / 2, z).add(boot.position)
+            .applyQuaternion(knee.quaternion).add(knee.position)
+            .applyQuaternion(hip.quaternion).add(hip.position)
+            .applyQuaternion(this.bodyPivot.quaternion);
+          lowest = Math.min(lowest, this.soleCorner.y);
+        }
+      }
+    }
+    return lowest + this.bodyPivot.position.y;
+  }
+
+  /** Apply the procedural pose sampled from movement and action progress. */
   public updateAnimation(dt: number, input: HeroAnimInput): void {
     const j = this.joints;
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
-    const lerpRate = 1 - Math.exp(-16 * safeDt);
+    const { clamp, lerp, smoothstep } = THREE.MathUtils;
+    const contactingGround = input.state === 'aterrizaje_normal'
+      || (input.state === 'aterrizaje_impacto' && !input.isImpactDiving);
+    const dodging = input.state === 'esquiva';
+    const locomotion = input.state === 'reposo' || input.state === 'caminar' || input.state === 'correr' || input.state === 'sprint';
+    const lerpRate = 1 - Math.exp(-(contactingGround ? 29 : dodging ? 22 : 16) * safeDt);
+    const striking = input.state === 'golpe_ligero' || input.state === 'golpe_cargado';
+    const armRate = striking ? 1 - Math.exp(-82 * safeDt) : contactingGround ? 1 - Math.exp(-19 * safeDt) : lerpRate;
+    const torsoRate = striking ? 1 - Math.exp(-52 * safeDt) : lerpRate;
 
     // Helper frame-rate-independent smooth angle setter
     const easeRot = (obj: THREE.Object3D, rx: number, ry: number, rz: number, rate = lerpRate) => {
@@ -617,6 +656,7 @@ export class HeroCharacter {
     let targetBodyBank = 0;
     let targetBodyY = 0.995;
     let useFootContact = false;
+    let contactWeight = 1;
 
     // Default neutral targets
     let spineX = 0;
@@ -624,6 +664,7 @@ export class HeroCharacter {
     let chestX = 0;
     let chestY = 0;
     let headX = 0;
+    let headY = 0;
     let lShX = 0, lShZ = -0.1, lElX = -0.14;
     let rShX = 0, rShZ = 0.1, rElX = -0.14;
     let lHipX = 0, lHipZ = -0.04, lKneeX = 0.06;
@@ -632,116 +673,160 @@ export class HeroCharacter {
     const t = input.elapsed;
 
     switch (input.state) {
-      case 'reposo': {
-        useFootContact = true;
-        const breath = Math.sin(t * 2.1) * 0.022;
-        spineX = breath * 0.6;
-        chestX = -breath * 0.4;
-        lShZ = -0.12 - breath * 0.4;
-        rShZ = 0.12 + breath * 0.4;
-        lElX = -0.18;
-        rElX = -0.18;
-        break;
-      }
-
+      case 'reposo':
       case 'caminar':
       case 'correr':
       case 'sprint': {
         useFootContact = true;
-        const hSpd = input.horizontalSpeed;
-        const speedNormGround = THREE.MathUtils.clamp(hSpd / 20.0, 0, 1);
-        // Lock stride cycle directly to actual distance covered -> zero foot skating!
-        const strideLen = THREE.MathUtils.lerp(2.4, 5.8, speedNormGround);
-        this.walkPhase += (hSpd * safeDt / strideLen) * Math.PI * 2;
+        const speed = input.horizontalSpeed;
+        const moving = smoothstep(speed, 0.12, 3.4);
+        const running = smoothstep(speed, 3.6, 20);
+        const turn = clamp(input.turnRate / 7, -1, 1);
+        const pivot = (1 - moving) * smoothstep(Math.abs(input.turnRate), 0.64, 5.2);
+        const forward = input.localForward * moving;
+        const lateral = input.localLateral * moving;
+        const backward = Math.max(0, -forward);
+        const sideStep = Math.abs(lateral);
+        const stride = lerp(1.85, 4.95, running) * (1 - 0.24 * backward - 0.18 * sideStep);
+        const cycleRate = speed / stride + 1.6 * pivot;
+        this.walkPhase = (this.walkPhase + cycleRate * safeDt * Math.PI * 2) % (Math.PI * 2);
         const s = Math.sin(this.walkPhase);
         const c = Math.cos(this.walkPhase);
+        const sway = s * moving;
+        const breath = (1 - moving) * Math.sin(t * 2.1) * 0.022;
+        const slope = clamp(input.groundSlope, -0.35, 0.35) * moving;
+        const reach = lerp(0.47, 0.94, running) * (1 - 0.23 * backward);
+        const lift = lerp(0.43, 0.99, running) * moving - 0.14 * backward + 0.38 * pivot;
+        const stepPlant = 0.06 + 0.13 * backward + 0.09 * sideStep + Math.abs(slope) * 0.24;
+        const offset = -0.055 * backward - 0.18 * slope;
+        const lateralStep = 0.33 * lateral + 0.22 * turn * pivot;
 
-        const amp = THREE.MathUtils.lerp(0.38, 1.12, Math.pow(speedNormGround, 0.85));
-        const slopeAdj = THREE.MathUtils.clamp(input.groundSlope, -0.35, 0.35);
-        const lean = THREE.MathUtils.clamp(input.accelForward * 0.14, -0.16, 0.18);
+        targetBodyPitch = (0.042 + 0.17 * running) * forward - 0.09 * backward
+          + 0.06 * input.accelForward * forward;
+        targetBodyBank = -turn * (0.11 + 0.11 * moving) - 0.12 * lateral + 0.033 * sway;
+        spineX = breath * 0.6 + (0.035 + 0.09 * running) * forward + 0.26 * slope;
+        spineZ = 0.10 * turn + 0.045 * lateral;
+        chestX = -breath * 0.4 + 0.07 * running * forward + 0.04 * backward;
+        chestY = 0.16 * turn - 0.11 * sway * forward;
+        headX = -0.72 * spineX - 0.58 * targetBodyPitch;
+        headY = 0.18 * turn - 0.06 * lateral;
 
-        spineX = THREE.MathUtils.lerp(0.05, 0.34, speedNormGround) + slopeAdj * 0.32 + lean;
-        chestX = THREE.MathUtils.lerp(0.02, 0.1, speedNormGround);
-        headX = -spineX * 0.72;
-        targetBodyBank = THREE.MathUtils.clamp(-input.turnRate * 0.12, -0.2, 0.2);
+        lHipX = offset + s * (reach * forward + 0.14 * pivot);
+        rHipX = offset - s * (reach * forward + 0.14 * pivot);
+        lHipZ = -0.045 - 0.14 * sideStep - 0.07 * pivot - s * lateralStep;
+        rHipZ = 0.045 + 0.14 * sideStep + 0.07 * pivot + s * lateralStep;
+        lKneeX = stepPlant + Math.pow(Math.max(0, -c), 1.25) * lift;
+        rKneeX = stepPlant + Math.pow(Math.max(0, c), 1.25) * lift;
 
-        lHipX = s * amp - slopeAdj * 0.26;
-        rHipX = -s * amp - slopeAdj * 0.26;
-        lKneeX = Math.max(0.06, -c * amp * 0.92 + 0.16 + Math.abs(slopeAdj) * 0.35);
-        rKneeX = Math.max(0.06, c * amp * 0.92 + 0.16 + Math.abs(slopeAdj) * 0.35);
-
-        lShX = -s * amp * 0.82;
-        rShX = s * amp * 0.82;
-        const elbowBend = THREE.MathUtils.lerp(-0.28, -1.42, speedNormGround);
-        lElX = elbowBend;
-        rElX = elbowBend;
-        lShZ = -0.15;
-        rShZ = 0.15;
+        const armSwing = s * forward * lerp(0.32, 0.76, running);
+        lShX = -armSwing - 0.08 * backward;
+        rShX = armSwing - 0.08 * backward;
+        const elbowBend = -0.18 - 0.19 * moving - 0.89 * running - 0.20 * backward;
+        lElX = elbowBend - Math.max(0, armSwing) * 0.22;
+        rElX = elbowBend + Math.min(0, armSwing) * 0.22;
+        lShZ = -0.12 - 0.12 * sideStep - 0.09 * backward - breath * 0.4;
+        rShZ = 0.12 + 0.12 * sideStep + 0.09 * backward + breath * 0.4;
         break;
       }
 
       case 'golpe_ligero': {
-        const phase = Math.min(1, input.combatT);
-        const p = phase < 0.35 ? Math.pow(phase / 0.35, 0.65) : Math.pow((1 - phase) / 0.65, 1.5);
+        const phase = input.combatT;
+        const contact = GAMEPLAY_CONFIG.combat.lightContactT;
+        const windup = smoothstep(phase, 0, 0.10) * (1 - smoothstep(phase, 0.12, contact - 0.05));
+        const leftPunch = input.comboStep !== 2;
+        const finisher = input.comboStep === 3;
+        const extensionT = contact - (finisher ? 0.005 : 0.07);
+        const strike = smoothstep(phase, 0.11, extensionT)
+          * (1 - smoothstep(phase, contact + 0.04, 0.88));
+        const side = leftPunch ? 1 : -1;
+        const guard = Math.max(windup, strike);
+        const shoulder = -0.43 * windup - (finisher ? 1.27 : 1.49) * strike;
+        const elbow = -0.14 - 1.08 * windup - (finisher ? 0.52 : 0.04) * strike;
+        const shoulderRoll = side * (-0.1 - 0.14 * windup + (finisher ? 0.48 : 0.06) * strike);
+        const legDrive = (input.isGrounded ? 1 : 0.55) * (0.5 * windup + strike);
+
         useFootContact = true;
-        chestY = (input.comboStep % 2 === 1 ? 1 : -1) * p * 0.42;
-        const leftPunch = input.comboStep % 2 === 1;
-        spineX = 0.22 * p;
-        chestX = 0.12 * p;
+        chestY = side * ((finisher ? 0.52 : 0.29) * strike - 0.15 * windup);
+        spineX = (finisher ? 0.19 : 0.11) * strike - 0.08 * windup;
+        spineZ = side * (0.07 * windup - (finisher ? 0.15 : 0.025) * strike);
         if (leftPunch) {
-          lShX = -1.65 * p;
-          lElX = -0.12;
-          rShX = 0.35 * p;
-          rElX = -1.1;
+          lShX = shoulder;
+          lShZ = shoulderRoll;
+          lElX = elbow;
+          rShX = -0.37 * guard;
+          rElX -= 0.87 * guard;
         } else {
-          rShX = -1.68 * p;
-          rElX = -0.12;
-          lShX = 0.35 * p;
-          lElX = -1.1;
+          rShX = shoulder;
+          rShZ = shoulderRoll;
+          rElX = elbow;
+          lShX = -0.37 * guard;
+          lElX -= 0.87 * guard;
         }
-        lHipX = -0.24 * p;
-        rHipX = 0.26 * p;
-        lKneeX = 0.35;
-        rKneeX = 0.22;
+        lHipX = -side * 0.26 * legDrive;
+        rHipX = side * 0.26 * legDrive;
+        lKneeX += (leftPunch ? 0.30 : 0.14) * legDrive;
+        rKneeX += (leftPunch ? 0.14 : 0.30) * legDrive;
         break;
       }
 
       case 'golpe_cargado': {
-        const tC = input.combatT;
-        if (tC < 0.45) {
-          const w = tC / 0.45;
-          spineX = -0.18 * w;
-          rShX = 0.78 * w;
-          rShZ = 0.42 * w;
-          rElX = -1.35 * w;
-          lShX = -0.95 * w;
-          lHipX = -0.35 * w;
-          lKneeX = 0.65 * w;
-        } else {
-          const s = (tC - 0.45) / 0.55;
-          spineX = 0.48 * Math.sin(s * Math.PI);
-          rShX = -1.85;
-          rElX = -0.1;
-          lShX = 0.55;
-          lElX = -0.9;
-          lHipX = -0.45;
-          lKneeX = 0.75;
-          rHipX = 0.42;
-        }
+        const phase = input.combatT;
+        const contact = GAMEPLAY_CONFIG.combat.chargedContactT;
+        const windup = smoothstep(phase, 0, 0.23) * (1 - smoothstep(phase, 0.27, contact - 0.06));
+        const strike = smoothstep(phase, 0.28, contact - 0.06)
+          * (1 - smoothstep(phase, contact + 0.035, 0.91));
+        const guard = Math.max(windup, strike);
+        const legDrive = (input.isGrounded ? 1 : 0.55) * (0.62 * windup + strike);
+
+        useFootContact = true;
+        spineX = -0.16 * windup + 0.20 * strike;
+        chestY = 0.38 * windup - 0.38 * strike;
+        rShX = 0.50 * windup - 1.47 * strike;
+        rShZ += 0.26 * windup - 0.10 * strike;
+        rElX -= 1.35 * windup;
+        lShX = -0.55 * guard;
+        lElX -= 0.93 * guard;
+        lHipX = -0.38 * legDrive;
+        rHipX = 0.34 * legDrive;
+        lKneeX += 0.49 * legDrive;
+        rKneeX += 0.18 * legDrive;
         break;
       }
 
       case 'esquiva': {
-        targetBodyPitch = 0.28;
-        targetBodyBank = 0.42;
-        targetBodyY = 0.84;
-        spineX = 0.34;
-        lHipX = -0.52;
-        rHipX = 0.32;
-        lKneeX = 0.85;
-        rKneeX = 0.55;
-        lShZ = -0.55;
-        rShZ = 0.55;
+        const p = clamp(input.combatT, 0, 1);
+        const side = input.dodgeSide;
+        const forward = input.dodgeForward;
+        const push = smoothstep(p, 0.02, 0.32) * (1 - smoothstep(p, 0.59, 0.98));
+        const gather = 0.78 * (1 - smoothstep(p, 0.08, 0.38));
+        const recover = 0.57 * smoothstep(p, 0.51, 0.77) * (1 - smoothstep(p, 0.78, 1));
+        const compression = gather + recover;
+        const armSweep = side * (0.48 * push + 0.25 * compression);
+        const foreReach = -0.52 * forward * push;
+
+        targetBodyPitch = 0.14 * compression + forward * push * (input.isFlying ? 0.61 : 0.43);
+        targetBodyBank = -side * (0.66 * push + 0.20 * compression);
+        targetBodyY = 0.995 - 0.17 * compression + (input.isFlying ? 0.015 : 0.14) * push;
+        spineX = 0.20 * compression + 0.14 * forward * push;
+        spineZ = side * 0.16 * push;
+        chestY = side * 0.27 * push;
+        headX = -targetBodyPitch * 0.68;
+        headY = side * 0.19 * push;
+        lShX = -0.16 * compression + foreReach + armSweep;
+        rShX = -0.16 * compression + foreReach - armSweep;
+        lShZ = -0.10 - 0.34 * push - 0.12 * compression;
+        rShZ = 0.10 + 0.34 * push + 0.12 * compression;
+        lElX = -0.18 - 0.40 * push - 0.35 * compression;
+        rElX = -0.18 - 0.40 * push - 0.35 * compression;
+        lHipX = -0.38 * compression + 0.42 * forward * push + 0.26 * side * push;
+        rHipX = -0.38 * compression + 0.16 * forward * push - 0.26 * side * push;
+        lHipZ = -0.06 - 0.10 * push + side * 0.19 * push;
+        rHipZ = 0.06 + 0.10 * push + side * 0.19 * push;
+        lKneeX = 0.08 + 0.66 * compression + (0.53 - 0.19 * side) * push;
+        rKneeX = 0.08 + 0.66 * compression + (0.53 + 0.19 * side) * push;
+
+        useFootContact = !input.isFlying;
+        contactWeight = 1 - smoothstep(p, 0.14, 0.39) * (1 - smoothstep(p, 0.55, 0.84));
         break;
       }
 
@@ -757,6 +842,16 @@ export class HeroCharacter {
         rHipX = -0.32;
         lKneeX = 0.2;
         rKneeX = 0.65;
+        if (input.isFlying) {
+          const lunge = 1 - smoothstep(input.combatT, 0.52, 1);
+          targetBodyPitch = 0.62 + lunge * 0.67;
+          targetBodyBank = clamp(-input.turnRate * 0.15, -0.36, 0.36);
+          headX = -targetBodyPitch * 0.68;
+          rShX = lerp(-0.4, -2.04, lunge);
+          rElX = lerp(-0.56, -0.36, lunge);
+          rHipX = lerp(-0.32, 0.10, lunge);
+          rKneeX = lerp(0.65, 0.28, lunge);
+        }
         break;
       }
 
@@ -790,184 +885,217 @@ export class HeroCharacter {
         rHipX = 0.18;
         lKneeX = 0.38;
         rKneeX = 0.22;
-        break;
-      }
-
-      case 'salto': {
-        targetBodyY = 1.01;
-        spineX = 0.16;
-        headX = -0.18;
-        lHipX = -0.58;
-        lKneeX = 0.95;
-        rHipX = 0.22;
-        rKneeX = 0.42;
-        lShX = -0.95;
-        rShX = -0.55;
-        lElX = -0.75;
-        rElX = -0.65;
-        lShZ = -0.28;
-        rShZ = 0.28;
-        break;
-      }
-
-      case 'caida': {
-        spineX = 0.12;
-        headX = 0.22;
-        lHipX = -0.25;
-        rHipX = -0.12;
-        lKneeX = 0.45;
-        rKneeX = 0.35;
-        lShX = -0.45;
-        rShX = -0.45;
-        lShZ = -0.65;
-        rShZ = 0.65;
-        lElX = -0.55;
-        rElX = -0.55;
-        break;
-      }
-
-      case 'despegue': {
-        const p = THREE.MathUtils.clamp(input.takeoffT, 0, 1);
-        if (p < 0.34) {
-          useFootContact = true;
-          const coil = p / 0.34;
-          spineX = 0.34 * coil;
-          lHipX = -0.72 * coil;
-          rHipX = -0.72 * coil;
-          lKneeX = 1.2 * coil;
-          rKneeX = 1.2 * coil;
-          lShX = 0.42 * coil;
-          rShX = 0.42 * coil;
-          lShZ = -0.32;
-          rShZ = 0.32;
-        } else {
-          const surge = (p - 0.34) / 0.66;
-          targetBodyY = 0.99 + surge * 0.12;
-          spineX = -0.12 * surge;
-          headX = -0.18 * surge;
-          lHipX = -0.35 * surge;
-          lKneeX = 0.68 * surge;
-          rHipX = 0.16 * surge;
-          rKneeX = 0.22 * surge;
-          lShX = -0.25;
-          rShX = -0.25;
-          lShZ = -0.45;
-          rShZ = 0.45;
-          lElX = -0.45;
-          rElX = -0.45;
+        if (input.isFlying) {
+          targetBodyPitch = -0.12 + 0.27 * smoothstep(input.horizontalSpeed, 4, 28);
+          targetBodyBank = clamp(-input.turnRate * 0.13 - input.localLateral * 0.18, -0.25, 0.25);
+          lHipX = -0.25;
+          rHipX = -0.08;
+          lKneeX = 0.48;
+          rKneeX = 0.31;
         }
         break;
       }
 
-      case 'vuelo_estacionario': {
-        const hoverBob = Math.sin(t * 2.4) * 0.06;
-        targetBodyY = 1.0 + hoverBob;
-        targetBodyPitch = 0.05;
-        spineX = -0.05 + Math.sin(t * 1.9) * 0.025;
-        headX = 0.06;
-        lHipX = -0.26;
-        lKneeX = 0.52;
-        rHipX = 0.1;
-        rKneeX = 0.18;
-        lShX = 0.08;
-        rShX = 0.08;
-        lShZ = -0.28 - Math.sin(t * 2.4) * 0.04;
-        rShZ = 0.28 + Math.sin(t * 2.4) * 0.04;
-        lElX = -0.32;
-        rElX = -0.32;
+      case 'salto': {
+        const lift = smoothstep(input.verticalSpeed, 0, 21);
+        targetBodyPitch = 0.04 + smoothstep(input.horizontalSpeed, 1, 24) * 0.24;
+        targetBodyY = 1.01 + lift * 0.03;
+        spineX = 0.08 + lift * 0.13;
+        headX = -targetBodyPitch * 0.65 - lift * 0.08;
+        lHipX = -0.34 - lift * 0.29;
+        lKneeX = 0.47 + lift * 0.43;
+        rHipX = 0.04 + lift * 0.26;
+        rKneeX = 0.28 + lift * 0.19;
+        lShX = -0.40 - lift * 0.61;
+        rShX = -0.30 - lift * 0.28;
+        lElX = -0.57 - lift * 0.3;
+        rElX = -0.48 - lift * 0.22;
+        lShZ = -0.37 + lift * 0.10;
+        rShZ = 0.37 - lift * 0.10;
         break;
       }
 
+      case 'caida': {
+        const fall = smoothstep(-input.verticalSpeed, 1.5, 39);
+        const drift = clamp(input.turnRate * 0.12, -0.22, 0.22);
+        targetBodyPitch = 0.04 + 0.47 * fall;
+        targetBodyBank = -drift;
+        spineX = 0.08 + 0.12 * fall;
+        headX = -0.04 + 0.20 * fall;
+        lHipX = -0.33 + 0.48 * fall;
+        rHipX = 0.03 + 0.31 * fall;
+        lKneeX = 0.47 + 0.28 * fall;
+        rKneeX = 0.30 + 0.21 * fall;
+        lShX = -0.42 + 0.62 * fall;
+        rShX = -0.32 + 0.39 * fall;
+        lShZ = -0.39 - 0.67 * fall - drift;
+        rShZ = 0.39 + 0.67 * fall - drift;
+        lElX = -0.56 + 0.26 * fall;
+        rElX = -0.50 + 0.20 * fall;
+        break;
+      }
+
+      case 'despegue': {
+        const p = input.takeoffT;
+        const push = Math.sin(Math.PI * smoothstep(p, 0, 0.62));
+        const opening = Math.sin(Math.PI * smoothstep(p, 0.16, 1));
+        const float = smoothstep(p, 0.55, 1);
+        targetBodyY = 0.99 - 0.08 * push + 0.09 * opening;
+        targetBodyPitch = 0.24 * push - 0.20 * opening;
+        targetBodyBank = -0.08 * opening;
+        spineX = 0.24 * push - 0.10 * opening;
+        headX = -0.24 * push - 0.08 * opening;
+        lHipX = -0.64 * push - 0.46 * opening - 0.24 * float;
+        rHipX = -0.50 * push + 0.26 * opening + 0.06 * float;
+        lKneeX = 0.08 + 0.91 * push + 0.44 * opening + 0.32 * float;
+        rKneeX = 0.08 + 0.75 * push + 0.09 * opening + 0.11 * float;
+        lShX = 0.47 * push - 0.52 * opening;
+        rShX = 0.39 * push - 0.37 * opening;
+        lShZ = -0.12 - 0.31 * opening - 0.13 * float;
+        rShZ = 0.12 + 0.27 * opening + 0.13 * float;
+        lElX = -0.21 - 0.51 * opening - 0.11 * float;
+        rElX = -0.21 - 0.42 * opening - 0.11 * float;
+        break;
+      }
+
+      case 'vuelo_estacionario':
       case 'vuelo_desplazamiento': {
-        const speedNorm = THREE.MathUtils.clamp((input.speedActual - 4) / 72, 0, 1);
-        const vertPitch = THREE.MathUtils.clamp(-input.verticalSpeed * 0.012, -0.52, 0.52);
-        const accelLean = THREE.MathUtils.clamp(input.accelForward * 0.1, -0.14, 0.12);
-        targetBodyPitch = THREE.MathUtils.lerp(0.22, 1.32, speedNorm) + vertPitch * 0.52 + accelLean;
-        targetBodyBank = THREE.MathUtils.clamp(-input.turnRate * 0.48, -0.72, 0.72);
-        targetBodyY = 1.0;
+        // The same pose drives hover and travel, so crossing the HUD threshold
+        // does not restart the motion or pitch the hero during vertical-only flight.
+        const travel = smoothstep(input.horizontalSpeed, 1.5, 36);
+        const cruise = smoothstep(input.horizontalSpeed, 34, 155);
+        const thrust = input.flightBoost * smoothstep(input.horizontalSpeed, 8, 42);
+        const climb = clamp(input.verticalSpeed / 23, -1, 1);
+        const rise = Math.max(0, climb);
+        const descent = Math.max(0, -climb);
+        const turn = clamp(input.turnRate * 0.20 + input.localLateral * 0.44, -0.72, 0.72);
+        const bob = Math.sin(t * 2.5) * (1 - travel) * (1 - Math.abs(climb));
+        const forward = Math.max(-0.28, input.localForward);
+        const reach = smoothstep(thrust, 0.12, 0.84) * Math.max(0, forward);
+        const reachArc = Math.sin(reach * Math.PI);
 
-        headX = -targetBodyPitch * 0.72;
-        spineX = -0.14 * speedNorm;
-        chestX = -0.08 * speedNorm;
+        targetBodyPitch = clamp(0.04 + (0.72 * travel + 0.53 * cruise + 0.14 * thrust) * forward
+          - climb * lerp(0.22, 0.51, travel) + input.accelForward * travel * 0.11, -0.45, 1.65);
+        targetBodyBank = -turn * lerp(0.63, 1, travel);
+        targetBodyY = 1.015 + 0.035 * bob + 0.035 * rise;
+        spineX = -0.045 - 0.10 * cruise + 0.023 * bob + 0.10 * descent;
+        spineZ = turn * 0.16;
+        chestX = -0.055 * travel - 0.08 * thrust;
+        chestY = turn * 0.18 + reach * 0.13;
+        headX = -targetBodyPitch * 0.75 + 0.09 * descent;
 
-        const legTrail = 0.12 + speedNorm * 0.14;
-        lHipX = legTrail;
-        rHipX = legTrail + 0.08;
-        lKneeX = 0.26 * (1 - speedNorm * 0.65);
-        rKneeX = 0.12;
+        lHipX = lerp(-0.24, 0.15, travel) + 0.05 * bob - 0.21 * descent + 0.13 * rise;
+        rHipX = lerp(0.07, 0.26, travel) - 0.04 * bob - 0.29 * descent + 0.05 * rise;
+        lKneeX = lerp(0.46, 0.15, travel) + 0.35 * descent - 0.08 * rise;
+        rKneeX = lerp(0.21, 0.09, travel) + 0.24 * descent;
+        lHipZ -= Math.abs(turn) * 0.10;
+        rHipZ += Math.abs(turn) * 0.10;
 
-        // Smooth arm blend (zero sudden flip at 0.65 + outward shoulder arc clears torso)
-        const sFwd = THREE.MathUtils.smoothstep(speedNorm, 0.5, 0.85);
-        const arcOut = Math.sin(sFwd * Math.PI) * 0.42;
-        lShX = THREE.MathUtils.lerp(0.26 + speedNorm * 0.25, 0.36, sFwd);
-        rShX = THREE.MathUtils.lerp(0.26 + speedNorm * 0.25, -2.45, sFwd);
-        lShZ = -0.28 - arcOut * 0.4;
-        rShZ = 0.28 + arcOut;
-        lElX = THREE.MathUtils.lerp(-0.34, -0.22, sFwd);
-        rElX = THREE.MathUtils.lerp(-0.34, -0.14, sFwd);
+        lShX = 0.04 + 0.38 * travel + 0.13 * cruise - 0.30 * descent;
+        rShX = lerp(0.04 + 0.38 * travel + 0.13 * cruise - 0.34 * descent, -2.27, reach);
+        lShZ = -0.26 + 0.12 * travel - 0.20 * descent - 0.04 * bob - 0.16 * turn;
+        rShZ = 0.26 - 0.12 * travel + 0.22 * descent + 0.04 * bob - 0.16 * turn + 0.31 * reachArc;
+        lElX = -0.32 + 0.13 * cruise - 0.20 * descent;
+        rElX = lerp(-0.32 + 0.13 * cruise - 0.19 * descent, -0.18, reach);
+
+        // Re-engaging in the air catches the fall with a brief counter-motion.
+        const catchPose = 1 - smoothstep(input.airCatchT, 0.10, 1);
+        targetBodyPitch -= 0.37 * catchPose;
+        targetBodyY -= 0.09 * catchPose;
+        lHipX -= 0.32 * catchPose;
+        rHipX -= 0.19 * catchPose;
+        lKneeX += 0.44 * catchPose;
+        rKneeX += 0.36 * catchPose;
+        lShX -= 0.28 * catchPose;
+        rShX -= 0.32 * catchPose;
+        lShZ -= 0.39 * catchPose;
+        rShZ += 0.39 * catchPose;
+        lElX -= 0.24 * catchPose;
+        rElX -= 0.24 * catchPose;
         break;
       }
 
       case 'frenado': {
-        targetBodyPitch = -0.24;
-        targetBodyBank = THREE.MathUtils.clamp(-input.turnRate * 0.28, -0.32, 0.32);
-        spineX = -0.16;
-        headX = 0.26;
-        lHipX = -0.45;
-        rHipX = -0.22;
-        lKneeX = 0.65;
-        rKneeX = 0.42;
-        lShX = -0.72;
-        rShX = -0.72;
-        lShZ = -0.68;
-        rShZ = 0.68;
-        lElX = -0.38;
-        rElX = -0.38;
+        const brake = smoothstep(input.speedActual, 2.5, 14) * (0.74 + Math.max(0, -input.accelForward) * 0.26);
+        targetBodyPitch = 0.04 - 0.65 * brake;
+        targetBodyBank = clamp(-input.turnRate * 0.19 - input.localLateral * 0.22, -0.39, 0.39);
+        targetBodyY = 1.015 - 0.07 * brake;
+        spineX = -0.04 - 0.12 * brake;
+        headX = 0.42 * brake;
+        lHipX = -0.24 - 0.40 * brake;
+        rHipX = 0.07 - 0.39 * brake;
+        lKneeX = 0.46 + 0.40 * brake;
+        rKneeX = 0.21 + 0.37 * brake;
+        lShX = 0.04 - 0.78 * brake;
+        rShX = 0.04 - 0.68 * brake;
+        lShZ = -0.26 - 0.53 * brake;
+        rShZ = 0.26 + 0.49 * brake;
+        lElX = -0.32 - 0.27 * brake;
+        rElX = -0.32 - 0.21 * brake;
         break;
       }
 
       case 'aterrizaje_normal': {
         useFootContact = true;
-        const p = 1 - THREE.MathUtils.clamp(input.landingT, 0, 1);
-        const depth = input.landingIntensity === 'fast' ? 1.15 : 0.62;
-        const wave = Math.sin(p * Math.PI) * depth;
-        spineX = 0.28 * wave;
-        lHipX = -0.52 * wave;
-        rHipX = -0.44 * wave;
-        lKneeX = 0.92 * wave;
-        rKneeX = 0.82 * wave;
-        lShZ = -0.34;
-        rShZ = 0.34;
+        const p = 1 - clamp(input.landingT, 0, 1);
+        const depth = input.landingIntensity === 'fast' ? 1 : 0.49;
+        const compression = (0.47 + 0.53 * smoothstep(p, 0, 0.20)) * (1 - smoothstep(p, 0.20, 1)) * depth;
+        const stride = smoothstep(input.horizontalSpeed, 2, 17) * compression;
+        targetBodyPitch = 0.12 * compression + 0.13 * stride;
+        targetBodyBank = clamp(-input.turnRate * 0.07, -0.13, 0.13) * compression;
+        spineX = 0.37 * compression;
+        headX = -0.30 * compression;
+        lHipX = -0.62 * compression - 0.30 * stride;
+        rHipX = -0.56 * compression + 0.21 * stride;
+        lKneeX = 0.06 + 1.12 * compression;
+        rKneeX = 0.06 + 1.03 * compression + 0.14 * stride;
+        lShX = -0.61 * compression;
+        rShX = -0.50 * compression;
+        lShZ = -0.10 - 0.22 * compression;
+        rShZ = 0.10 + 0.19 * compression;
+        lElX = -0.14 - 0.48 * compression;
+        rElX = -0.14 - 0.42 * compression;
         break;
       }
 
       case 'aterrizaje_impacto': {
         if (input.isImpactDiving) {
-          targetBodyPitch = 2.38;
-          headX = -0.55;
-          rShX = -2.85;
-          lShX = 0.42;
-          lElX = -0.45;
-          rElX = -0.1;
-          lHipX = 0.15;
-          rHipX = -0.25;
-          lKneeX = 0.22;
-          rKneeX = 0.68;
+          const dive = smoothstep(-input.verticalSpeed, 35, 100);
+          targetBodyPitch = 2.22 + 0.49 * dive;
+          targetBodyBank = -0.20 + 0.12 * dive;
+          targetBodyY = 1.06 + 0.05 * dive;
+          spineX = 0.11;
+          chestY = 0.19;
+          headX = -0.44 - 0.10 * dive;
+          rShX = -2.52 - 0.25 * dive;
+          rShZ = 0.25;
+          lShX = 0.40 + 0.12 * dive;
+          lShZ = -0.21;
+          lElX = -0.56 + 0.14 * dive;
+          rElX = -0.33 + 0.17 * dive;
+          lHipX = 0.25;
+          rHipX = -0.28 + 0.23 * dive;
+          lKneeX = 0.19;
+          rKneeX = 0.69 - 0.38 * dive;
         } else {
           useFootContact = true;
-          const rec = THREE.MathUtils.clamp(1 - input.landingT, 0, 1);
-          const crouch = 1 - rec * rec;
-          spineX = 0.65 * crouch;
-          headX = -0.45 * crouch;
-          lHipX = -1.1 * crouch;
-          lKneeX = 1.52 * crouch;
-          rHipX = -0.52 * crouch;
-          rKneeX = 1.32 * crouch;
-          rShX = -1.32 * crouch;
-          rElX = -0.18 * crouch;
-          lShX = 0.62 * crouch;
-          lShZ = -0.48 * crouch;
-          lElX = -0.62 * crouch;
+          const p = 1 - clamp(input.landingT, 0, 1);
+          const crouch = 1 - smoothstep(p, 0.13, 1);
+          targetBodyPitch = 0.22 * crouch;
+          targetBodyBank = -0.13 * crouch;
+          spineX = 0.55 * crouch;
+          chestY = 0.19 * crouch;
+          headX = -0.52 * crouch;
+          lHipX = -0.93 * crouch;
+          lKneeX = 0.06 + 1.43 * crouch;
+          rHipX = -0.46 * crouch;
+          rKneeX = 0.06 + 1.31 * crouch;
+          rShX = -0.76 * crouch;
+          rShZ = 0.10 + 0.14 * crouch;
+          rElX = -0.14 - 0.12 * crouch;
+          lShX = 0.59 * crouch;
+          lShZ = -0.10 - 0.35 * crouch;
+          lElX = -0.14 - 0.54 * crouch;
         }
         break;
       }
@@ -978,9 +1106,14 @@ export class HeroCharacter {
       }
     }
 
-    // Upper-body override ONLY when holding overhead (NOT when actively bracing shield!)
+    useFootContact = useFootContact && input.isGrounded;
+
     if (input.isHoldingProp && !input.isShielding) {
-      targetBodyPitch = Math.min(targetBodyPitch,0.28);
+      targetBodyPitch = Math.min(targetBodyPitch, 0.28);
+      if (input.isFlying) {
+        targetBodyBank *= 0.54;
+        headX = -targetBodyPitch * 0.64;
+      }
       const chargeWind = input.throwCharge;
       lShX = -2.45 + chargeWind * 0.52;
       rShX = -2.45 + chargeWind * 0.52;
@@ -1017,29 +1150,38 @@ export class HeroCharacter {
     if (useFootContact) {
       const lDrop = this.computeFootDrop(lHipX, lKneeX);
       const rDrop = this.computeFootDrop(rHipX, rKneeX);
-      targetBodyY = THREE.MathUtils.clamp(Math.max(lDrop, rDrop), 0.55, 1.03);
+      targetBodyY = lerp(targetBodyY, clamp(Math.max(lDrop, rDrop), 0.55, 1.03), contactWeight);
     }
 
     // Frame-rate-independent exponential smoothing for body transforms
-    this.smoothPitch = THREE.MathUtils.lerp(this.smoothPitch, targetBodyPitch, 1 - Math.exp(-9.5 * safeDt));
-    this.smoothBank = THREE.MathUtils.lerp(this.smoothBank, targetBodyBank, 1 - Math.exp(-8.5 * safeDt));
-    this.smoothBodyY = THREE.MathUtils.lerp(this.smoothBodyY, targetBodyY, 1 - Math.exp(-15 * safeDt));
+    const pitchChange = (targetBodyPitch - this.smoothPitch) * (1 - Math.exp(-(contactingGround ? 33 : 11) * safeDt));
+    // On impact, let the torso rotate out of the dive over several frames.
+    const pitchLimit = 36 * safeDt;
+    this.smoothPitch += clamp(pitchChange, -pitchLimit, pitchLimit);
+    this.smoothBank = lerp(this.smoothBank, targetBodyBank, 1 - Math.exp(-(contactingGround ? 24 : 9) * safeDt));
+    this.smoothBodyY = lerp(this.smoothBodyY, targetBodyY, 1 - Math.exp(-(contactingGround ? 24 : 15) * safeDt));
 
     this.bodyPivot.position.y = this.smoothBodyY;
     this.bodyPivot.rotation.set(this.smoothPitch, 0, this.smoothBank);
 
-    easeRot(j.spine, spineX, 0, spineZ);
-    easeRot(j.chest, chestX, chestY, 0);
-    easeRot(j.head, headX, 0, 0);
-    easeRot(j.leftShoulder, lShX, 0, lShZ);
-    easeRot(j.leftElbow, lElX, 0, 0);
-    easeRot(j.rightShoulder, rShX, 0, rShZ);
-    easeRot(j.rightElbow, rElX, 0, 0);
+    easeRot(j.spine, spineX, 0, spineZ, torsoRate);
+    easeRot(j.chest, chestX, chestY, 0, torsoRate);
+    easeRot(j.head, headX, headY, 0);
+    easeRot(j.leftShoulder, lShX, 0, lShZ, armRate);
+    easeRot(j.leftElbow, lElX, 0, 0, armRate);
+    easeRot(j.rightShoulder, rShX, 0, rShZ, armRate);
+    easeRot(j.rightElbow, rElX, 0, 0, armRate);
     easeRot(j.leftHip, lHipX, 0, lHipZ);
     easeRot(j.leftKnee, lKneeX, 0, 0);
     easeRot(j.rightHip, rHipX, 0, rHipZ);
     easeRot(j.rightKnee, rKneeX, 0, 0);
-    this.plantedPose = useFootContact;
-    if (this.h01Presentation?.model.visible) this.h01Presentation.pose(this.root, this.plantedPose);
+    const hasContact = useFootContact && (input.state !== 'aterrizaje_impacto' || Math.abs(this.smoothPitch) < 0.72);
+    this.groundContact = hasContact ? contactWeight : 0;
+    if (this.h01Presentation?.model.visible) {
+      this.h01Presentation.pose(this.root, this.groundContact);
+    } else if ((contactingGround || locomotion || dodging || striking) && this.groundContact > 0) {
+      const contact = 1 - smoothstep(Math.abs(this.smoothPitch), 0.32, 0.75);
+      this.bodyPivot.position.y += clamp(0.012 - this.getLowestBootY(), -0.2, 0.2) * contact * this.groundContact;
+    }
   }
 }

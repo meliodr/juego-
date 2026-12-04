@@ -8,7 +8,7 @@ import {
 } from '../types';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { KeybindManager } from '../config/keybinds';
-import { CollisionWorld } from '../world/collision';
+import { CollisionWorld, type SweepContact } from '../world/collision';
 import { DestructibleItem, DestructibleSystem } from '../world/destructibles';
 import {
   PLANET_RADIUS,
@@ -29,6 +29,8 @@ import { NpcSystem, NpcAgent } from './npcSystem';
 import { GamepadSnapshot } from './gamepad';
 import { SoundEngine } from '../audio/soundEngine';
 
+const AIR_CATCH_POSE_DURATION_SEC = 0.28;
+
 export type HeldItem =
   | { kind: 'vehicle'; ref: UnifiedVehicle }
   | { kind: 'prop'; ref: SharedPhysicsProp }
@@ -38,7 +40,9 @@ export type HeldItem =
 
 export interface PlayerCallbacks {
   onHighSpeedCollision?: () => void;
-  onImpactLanding?: (pos: THREE.Vector3, surface: SurfaceType) => void;
+  onImpactLanding?: (pos: THREE.Vector3, surface: SurfaceType, descentSpeed: number) => void;
+  onHardLanding?: (pos: THREE.Vector3, surface: SurfaceType, descentSpeed: number) => void;
+  onKineticFlightContact?: (contact: SweepContact, velocity: THREE.Vector3) => boolean;
 }
 
 export class PlayerController {
@@ -106,6 +110,7 @@ export class PlayerController {
   private readonly keys = new Set<string>();
   private physicsAccum = 0;
   private takeoffTimer = 0;
+  private airCatchPoseTimer = 0;
   private landingTimer = 0;
   private landingIntensity: 'soft' | 'fast' | 'impact' = 'soft';
   private isImpactDiving = false;
@@ -124,6 +129,7 @@ export class PlayerController {
   private jumpHoldTimer = 0;
   private groundSupportColliderId: string | null = null;
   private boostRamp = 0;
+  private flightBrakePoseSec = 0;
   private readonly prevForwardSnap = new THREE.Vector3(0, 1, 0);
   private turnRate = 0;
   private groundSlope = 0;
@@ -136,6 +142,8 @@ export class PlayerController {
   private readonly hitReactDir = new THREE.Vector3();
 
   private combatState: 'none' | 'light' | 'charged' | 'dodge' | 'rush' = 'none';
+  private dodgeSide = 0;
+  private dodgeForward = 0;
   private combatTimer = 0;
   private combatDuration = 0.25;
   private combatHitApplied = false;
@@ -154,6 +162,7 @@ export class PlayerController {
   private readonly _camLook3D = new THREE.Vector3();
   private readonly _wishDir = new THREE.Vector3();
   private readonly _velTan = new THREE.Vector3();
+  private readonly groundVelocity = new THREE.Vector3();
   private readonly _surfVel = new THREE.Vector3();
   private readonly _delta = new THREE.Vector3();
   private readonly _right = new THREE.Vector3();
@@ -233,6 +242,15 @@ export class PlayerController {
     return out.setFromRotationMatrix(this._mat4);
   }
 
+  private turnOnGround(toward: THREE.Vector3, rate: number, dt: number): void {
+    const target = parallelTransportForward(this.heroUp, this.heroUp, this._fwd.copy(toward));
+    const sin = this._crossTmp.crossVectors(this.heroForward, target).dot(this.heroUp);
+    const angle = Math.atan2(sin, this.heroForward.dot(target));
+    const maxStep = rate * dt * 0.58;
+    const step = THREE.MathUtils.clamp(angle * (1 - Math.exp(-rate * dt)), -maxStep, maxStep);
+    this.heroForward.applyAxisAngle(this.heroUp, step);
+  }
+
   public spawnAt(pos: THREE.Vector3, fwdOrYaw: THREE.Vector3 | number = Math.PI, flying = false, keepHeld = false): void {
     if (!keepHeld) {
       this.releaseHeldItem(false);
@@ -240,6 +258,7 @@ export class PlayerController {
     this.position.copy(pos);
     this.prevPosition.copy(pos);
     this.velocity.set(0, 0, 0);
+    this.groundVelocity.set(0, 0, 0);
     getUpAt(pos, this.heroUp);
 
     if (typeof fwdOrYaw === 'number') {
@@ -271,8 +290,12 @@ export class PlayerController {
     this.jumpBufferTimer = 0;
     this.jumpHoldTimer = 0;
     this.takeoffTimer = 0;
+    this.airCatchPoseTimer = 0;
     this.landingTimer = 0;
     this.boostRamp = 0;
+    this.turnRate = 0;
+    this.lastHorizSpeed = 0;
+    this.accelForward = 0;
     this.breachFragments.clear();
     this.breachFragmentTimer = 0;
     this.isImpactDiving = false;
@@ -280,6 +303,8 @@ export class PlayerController {
     this.hitReactTimer = 0;
     this.fallPeakR = pos.length();
     this.combatState = 'none';
+    this.dodgeSide = 0;
+    this.dodgeForward = 0;
     this.isChargingThrow = false;
     this.throwCharge = 0;
     this.isChargingJump = false;
@@ -311,6 +336,7 @@ export class PlayerController {
     this.jumpBufferTimer = 0;
     this.isBraking = false;
     this.isBoosting = false;
+    this.flightBrakePoseSec = 0;
     this.isAiming = false;
     this.isShielding = false;
     this.isHoldingLeftMouse = false;
@@ -335,6 +361,12 @@ export class PlayerController {
     if (z === 'flotacion') return 'Flotación';
     if (z === 'viaje') return 'Viaje rápido';
     return 'Vuelo urbano';
+  }
+
+  private get normalLandingDuration(): number {
+    return this.landingIntensity === 'fast'
+      ? GAMEPLAY_CONFIG.transitions.fastLandingDurationSec
+      : GAMEPLAY_CONFIG.transitions.softLandingDurationSec;
   }
 
   private triggerHitReaction(worldDir: THREE.Vector3, duration = 0.28): void {
@@ -609,7 +641,9 @@ export class PlayerController {
     this.jumpCharge = 0;
     this.jumpHoldTimer = 0;
     this.impactRecoveryTimer = 0;
+    this.landingTimer = 0;
     this.boostRamp = 0;
+    this.airCatchPoseTimer = wasGrounded ? 0 : AIR_CATCH_POSE_DURATION_SEC;
 
     const vRad = this.velocity.dot(this.heroUp);
     if (wasGrounded) {
@@ -759,6 +793,7 @@ export class PlayerController {
       this.bufferedStrike='light';return;
     }
     if (this.heldItem || this.combatState !== 'none' || this.isImpactDiving || this.isChargingJump || this.isChargingThrow || this.impactRecoveryTimer > 0 || this.laserActive) return;
+    this.throwReleaseTimer = 0;
     this.combatState = 'light';
     this.combatTimer = 0;
     this.combatDuration = 0.24;
@@ -774,6 +809,7 @@ export class PlayerController {
       this.bufferedStrike='charged';return;
     }
     if (this.heldItem || this.combatState !== 'none' || this.isImpactDiving || this.isChargingJump || this.isChargingThrow || this.impactRecoveryTimer > 0 || this.laserActive) return;
+    this.throwReleaseTimer = 0;
     this.combatState = 'charged';
     this.combatTimer = 0;
     this.combatDuration = 0.42;
@@ -796,6 +832,8 @@ export class PlayerController {
     dir.addScaledVector(this.cameraRig.getFlatRight(this._camRightFlat), moveR);
     if (dir.lengthSq() < 0.05) dir.copy(this.cameraRig.getFlatRight(this._camRightFlat));
     dir.normalize();
+    this.dodgeSide = dir.dot(this._heroRight.crossVectors(this.heroUp, this.heroForward).normalize());
+    this.dodgeForward = dir.dot(this.heroForward);
     const vRad = this.velocity.dot(this.heroUp);
     this.velocity.copy(dir).multiplyScalar(GAMEPLAY_CONFIG.combat.dodgeSpeed).addScaledVector(this.heroUp, vRad);
     this.sound.playDodge();
@@ -948,7 +986,7 @@ export class PlayerController {
     }
 
     for (const sp of this.destructibles.sharedProps) {
-      if (sp.isHeld) continue;
+      if (sp.isHeld || sp.broken || (sp.breakage && !this.collision.getBoxById(sp.colliderId))) continue;
       const d = sp.position.distanceTo(heroCenter);
       if (d < bestD) {
         bestD = d;
@@ -1387,26 +1425,36 @@ export class PlayerController {
     const vRad = this.velocity.dot(this._renderUp);
     this._velTan.copy(this.velocity).addScaledVector(this._renderUp, -vRad);
     const horizSpeed = this._velTan.length();
+    const hasGroundStride = this.isGrounded && (this.motionState === 'caminar' || this.motionState === 'correr'
+      || this.motionState === 'sprint' || this.motionState === 'reposo');
+    const poseVelocity = hasGroundStride ? this.groundVelocity : this._velTan;
+    const poseSpeed = hasGroundStride ? poseVelocity.length() : horizSpeed;
+    const velocityScale = Math.max(poseSpeed, hasGroundStride ? 0.85 : 8);
 
     const cfg = GAMEPLAY_CONFIG.flight.levels[this.speedLevel - 1];
     const hitLocalX = this.hitReactDir.dot(this._renderRight);
     const hitLocalZ = this.hitReactDir.dot(this._renderFwd);
-    const landingDur =
-      this.landingIntensity === 'fast'
-        ? GAMEPLAY_CONFIG.transitions.fastLandingDurationSec
-        : GAMEPLAY_CONFIG.transitions.softLandingDurationSec;
 
     this.hero.updateAnimation(renderDt, {
       state: this.motionState,
+      isFlying: this.isFlying,
+      isGrounded: this.isGrounded,
       speedActual: this.velocity.length(),
-      maxFlightSpeed: cfg.actualMps,
-      horizontalSpeed: horizSpeed,
+      horizontalSpeed: poseSpeed,
       verticalSpeed: vRad,
+      flightBoost: this.boostRamp,
+      localLateral: poseVelocity.dot(this._renderRight) / velocityScale,
+      localForward: poseVelocity.dot(this._renderFwd) / velocityScale,
       turnRate: this.turnRate,
       takeoffT: 1 - this.takeoffTimer / GAMEPLAY_CONFIG.flight.takeoffDuration,
-      landingT: this.impactRecoveryTimer > 0 ? this.impactRecoveryTimer / this.impactRecoveryTotal : this.landingTimer / landingDur,
+      airCatchT: this.isFlying ? 1 - this.airCatchPoseTimer / AIR_CATCH_POSE_DURATION_SEC : 1,
+      landingT: this.motionState === 'aterrizaje_impacto'
+        ? this.impactRecoveryTimer / this.impactRecoveryTotal
+        : this.landingTimer / this.normalLandingDuration,
       landingIntensity: this.landingIntensity,
       combatT: this.combatState !== 'none' ? this.combatTimer / this.combatDuration : 0,
+      dodgeSide: this.dodgeSide,
+      dodgeForward: this.dodgeForward,
       comboStep: this.comboStep,
       groundSlope: this.groundSlope,
       isImpactDiving: this.isImpactDiving,
@@ -1428,6 +1476,11 @@ export class PlayerController {
     const spdNorm = this.isFlying
       ? THREE.MathUtils.clamp(this.velocity.length() / 145, 0, 1)
       : THREE.MathUtils.clamp(horizSpeed / GAMEPLAY_CONFIG.ground.sprintSpeed, 0, 1);
+    const flightFov = cfg.fovBoost * THREE.MathUtils.smoothstep(horizSpeed, 4, cfg.actualMps);
+    const boostFov = this.boostRamp * 6.5 * THREE.MathUtils.smoothstep(horizSpeed, cfg.actualMps * 0.6, cfg.actualMps + 34);
+    const flightAccelerationCue = this.isBraking
+      ? -this.flightBrakePoseSec / GAMEPLAY_CONFIG.flight.brakePoseHoldSec
+      : this.isBoosting ? Math.max(0, this.accelForward) * THREE.MathUtils.smoothstep(horizSpeed, 10, 60) : 0;
 
     let heldHalfHeight = 0;
     if (this.heldItem && (this.heldItem.kind === 'vehicle' || this.heldItem.kind === 'prop')) {
@@ -1448,7 +1501,8 @@ export class PlayerController {
         heldHalfHeight,
         heldColliderId: held?.kind === 'vehicle' || held?.kind === 'prop' ? held.ref.colliderId : held?.kind === 'civilian' ? `npc_${held.ref.id}` : null,
         speedNorm: spdNorm,
-        fovBoost: cfg.fovBoost + this.boostRamp * 6.5,
+        fovBoost: flightFov + boostFov,
+        flightAccelerationCue,
         settings,
       },
       this.collision
@@ -1522,10 +1576,10 @@ export class PlayerController {
       this.combatTimer += dt;
       const tNorm = this.combatTimer / this.combatDuration;
       if (!this.combatHitApplied) {
-        if (this.combatState === 'light' && tNorm >= 0.35) {
+        if (this.combatState === 'light' && tNorm >= GAMEPLAY_CONFIG.combat.lightContactT) {
           this.combatHitApplied = true;
           this.resolveCombatHit('light');
-        } else if (this.combatState === 'charged' && tNorm >= 0.5) {
+        } else if (this.combatState === 'charged' && tNorm >= GAMEPLAY_CONFIG.combat.chargedContactT) {
           this.combatHitApplied = true;
           this.resolveCombatHit('charged');
         } else if (this.combatState === 'rush' && tNorm >= 0.25) {
@@ -1568,6 +1622,7 @@ export class PlayerController {
       const groundR = PLANET_RADIUS + Math.max(SEA_LEVEL, getPlanetElevation(this.heroUp));
 
       if (hit.hitGround || this.position.length() <= groundR + 0.12) {
+        const descentSpeed = Math.max(0, -this.velocity.dot(this.heroUp));
         this.isImpactDiving = false;
         this.isGrounded = true;
         this.currentSurface = hit.surface;
@@ -1599,15 +1654,20 @@ export class PlayerController {
         this.npcs.notifyThreat(this.position, Math.min(34, radius * 3));
         this.sound.playImpactSlam(hit.surface === 'water');
         this.cameraRig.addShake(0.32 + hRatio * 0.32, settings);
-        this.callbacks.onImpactLanding?.(this.position.clone(), hit.surface);
+        this.callbacks.onImpactLanding?.(this.position.clone(), hit.surface, descentSpeed);
       }
       this.motionState = 'aterrizaje_impacto';
     } else if (this.isFlying) {
       if (this.takeoffTimer > 0) this.takeoffTimer = Math.max(0, this.takeoffTimer - dt);
+      if (this.airCatchPoseTimer > 0) this.airCatchPoseTimer = Math.max(0, this.airCatchPoseTimer - dt);
 
       const cfg = flightCfg.levels[this.speedLevel - 1];
       this.isBraking = this.keybinds.isActionDown('airBrake', this.keys) || gp.brakeHeld;
       this.isBoosting = !this.isBraking && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
+      this.flightBrakePoseSec = this.isBraking
+        ? Math.max(0, this.flightBrakePoseSec - dt,
+          flightCfg.brakePoseHoldSec * THREE.MathUtils.smoothstep(this.velocity.length(), 4, 24))
+        : 0;
 
       const ascend =
         (this.keybinds.isActionDown('jumpAscend', this.keys) || gp.ascendHeld ? 1 : 0) -
@@ -1640,10 +1700,10 @@ export class PlayerController {
         const analogMag = Math.min(1, rawHorizMag);
         if (rawHorizMag > 0.001) this._wishDir.multiplyScalar(1 / rawHorizMag);
 
-        const tapEase = THREE.MathUtils.clamp(
-          this.flightInputHoldTime / flightCfg.tapRampDuration,
+        const tapEase = THREE.MathUtils.lerp(
           flightCfg.minTapFactor,
-          1.0
+          1,
+          THREE.MathUtils.smoothstep(this.flightInputHoldTime, 0, flightCfg.tapRampDuration)
         );
         const speedFactor = (this.isAiming ? 0.52 : tapEase) * analogMag;
 
@@ -1651,21 +1711,21 @@ export class PlayerController {
         const targetTanY = this._wishDir.y * maxSpd * speedFactor;
         const targetTanZ = this._wishDir.z * maxSpd * speedFactor;
 
-        const vertSpdMax =
-          this.speedLevel >= 3 || this.boostRamp > 0.35 ? flightCfg.verticalSpeedFast : flightCfg.verticalSpeedNormal;
+        const verticalBoost = this.speedLevel >= 3 ? 1 : THREE.MathUtils.smoothstep(this.boostRamp, 0.15, 0.55);
+        const vertSpdMax = THREE.MathUtils.lerp(flightCfg.verticalSpeedNormal, flightCfg.verticalSpeedFast, verticalBoost);
         const pitchDead = 0.2;
         const pitchAlongUp = camLook3D.dot(this.heroUp);
         const effectivePitch =
           Math.abs(pitchAlongUp) <= pitchDead
             ? 0
             : pitchAlongUp - Math.sign(pitchAlongUp) * pitchDead;
-        const lookClimb = !this.isAiming && Math.abs(moveF) > 0.01 ? effectivePitch * moveF * maxSpd * speedFactor * 0.95 : 0;
-        let targetRad = THREE.MathUtils.clamp(
-          lookClimb + ascend * vertSpdMax * (this.isAiming ? 0.6 : tapEase),
-          -vertSpdMax * 1.35,
-          vertSpdMax * 1.35
-        );
-        if (this.takeoffTimer > 0 && targetRad < flightCfg.takeoffUpVel * 0.55) {
+        const forwardWeight = this._wishDir.dot(camFwdFlat);
+        const lookClimb = !this.isAiming ? effectivePitch * forwardWeight * maxSpd * speedFactor * 0.95 : 0;
+        const verticalInput = ascend * vertSpdMax * (this.isAiming ? 0.6 : tapEase);
+        let targetRad = ascend !== 0
+          ? verticalInput
+          : THREE.MathUtils.clamp(lookClimb, -vertSpdMax * 1.35, vertSpdMax * 1.35);
+        if (this.takeoffTimer > 0 && ascend >= 0 && targetRad < flightCfg.takeoffUpVel * 0.55) {
           targetRad = flightCfg.takeoffUpVel * 0.72;
         }
 
@@ -1674,11 +1734,16 @@ export class PlayerController {
 
         const baseRate = (cfg.accel / Math.max(14, cfg.actualMps)) * 3.4;
         const curDot = this._velTan.dot(this._wishDir);
+        const tangentSpeed = this._velTan.length();
+        const turnAngleWeight = THREE.MathUtils.smoothstep(1 - curDot / Math.max(1, tangentSpeed), 0.16, 0.85);
+        const urbanSteering = THREE.MathUtils.smoothstep(tangentSpeed, 4, 16)
+          * (1 - THREE.MathUtils.smoothstep(tangentSpeed, flightCfg.levels[1].actualMps, flightCfg.levels[2].actualMps));
+        const turnRateMult = this.isAiming ? 1 : 1 + flightCfg.urbanTurnBoost * urbanSteering * turnAngleWeight;
         const horizRate =
           rawHorizMag > 0.01
             ? curDot < -1.5
               ? baseRate * flightCfg.reverseBoostMult
-              : baseRate
+              : baseRate * turnRateMult
             : flightCfg.hoverStopRate;
         const vertRate = ascend !== 0 || Math.abs(lookClimb) > 0.5 ? Math.max(8.5, baseRate) : flightCfg.hoverStopRate;
 
@@ -1703,25 +1768,30 @@ export class PlayerController {
       let pierced = false;
       for (let pass = 0; pass < 5; pass++) {
         const contact = hit.firstSolid;
-        if (!contact?.colliderId || (contact.tag !== 'wall' && contact.tag !== 'building' && contact.tag !== 'column')) break;
+        if (!contact?.colliderId) break;
         const normalSpeed = -this.velocity.dot(contact.normal);
-        if (normalSpeed <= 42) break;
-        attackId ??= `pierce_${++this.attackCounter}`;
-        const broken = this.destructibles.applyImpactDamage({
-          source: 'player', pos: contact.point, dir: this.velocity.clone().normalize(), radius: 0.75,
-          force: Math.min(240, normalSpeed * 2.8), speed: normalSpeed, attackId,
-        }, contact.colliderId, this.breachFragments);
-        if (!broken || this.collision.getBoxById(contact.colliderId)) break;
-        // The struck panel's fragments still hit other bodies while the hero clears the opening.
+        const clearedObject = normalSpeed > 0 && this.callbacks.onKineticFlightContact?.(contact, this.velocity);
+        if (clearedObject) {
+          this.breachFragments.add(contact.colliderId);
+        } else {
+          if (normalSpeed <= 42 || (contact.tag !== 'wall' && contact.tag !== 'building' && contact.tag !== 'column')) break;
+          attackId ??= `pierce_${++this.attackCounter}`;
+          const broken = this.destructibles.applyImpactDamage({
+            source: 'player', pos: contact.point, dir: this.velocity.clone().normalize(), radius: 0.75,
+            force: Math.min(240, normalSpeed * 2.8), speed: normalSpeed, attackId,
+          }, contact.colliderId, this.breachFragments);
+          if (!broken || this.collision.getBoxById(contact.colliderId)) break;
+          pierced = true;
+        }
+        // Other bodies can still hit debris while the hero clears this contact.
         this.breachFragmentTimer = 0.18;
-        pierced = true;
-        this.velocity.multiplyScalar(0.94);
-        residual.multiplyScalar((1 - contact.fraction) * 0.94);
+        const retainedSpeed = clearedObject ? 0.86 : 0.94;
+        this.velocity.multiplyScalar(retainedSpeed);
+        residual.multiplyScalar((1 - contact.fraction) * retainedSpeed);
         hit = this.collision.sweepMove(contact.position, residual, phys.heroRadius, phys.heroHeight, this.breachFragments, false);
       }
       if (pierced) {
         this.vfx.emitDustBurst(hit.position, 8);
-        this.sound.playPanelBreak();
       }
       if (hit.hitTag === 'npc' && hit.hitColliderId) this.npcs.hitCollider(hit.hitColliderId,this.velocity);
       this.position.copy(hit.position);
@@ -1778,10 +1848,11 @@ export class PlayerController {
         this.groundSupportColliderId = hit.hitColliderId;
         this.velocity.addScaledVector(this.heroUp, -vRadPost);
         this.landingIntensity = landVy >= transCfg.softLandingMaxVy ? 'fast' : 'soft';
-        this.landingTimer = this.landingIntensity === 'fast' ? transCfg.fastLandingDurationSec : transCfg.softLandingDurationSec;
+        this.landingTimer = this.normalLandingDuration;
         this.sound.playFootstep(hit.surface, landVy >= transCfg.softLandingMaxVy ? 1.25 : 0.85);
         if (landVy >= transCfg.softLandingMaxVy) {
           this.vfx.emitDustBurst(this.position, 5);
+          this.callbacks.onHardLanding?.(this.position, hit.surface, landVy);
         }
       }
 
@@ -1794,7 +1865,7 @@ export class PlayerController {
             ? this._velTan.clone().multiplyScalar(1 / horizSpeed)
             : camFwdFlat;
       const yawRate = horizSpeed > 25 ? 10 : 14;
-      this.heroForward.lerp(targetFwd, 1 - Math.exp(-yawRate * dt));
+      if (this.combatState !== 'dodge') this.heroForward.lerp(targetFwd, 1 - Math.exp(-yawRate * dt));
       parallelTransportForward(this.heroUp, this.heroUp, this.heroForward);
 
       if (this.combatState === 'light') this.motionState = 'golpe_ligero';
@@ -1802,8 +1873,9 @@ export class PlayerController {
       else if (this.combatState === 'dodge') this.motionState = 'esquiva';
       else if (this.combatState === 'rush') this.motionState = 'embestida';
       else if (this.isShielding) this.motionState = 'escudo';
+      else if (!this.isFlying) this.motionState = 'aterrizaje_normal';
       else if (this.takeoffTimer > 0) this.motionState = 'despegue';
-      else if (this.isBraking && this.velocity.length() > 3.5) this.motionState = 'frenado';
+      else if (this.flightBrakePoseSec > 0) this.motionState = 'frenado';
       else if (this.velocity.length() > 3.0) this.motionState = 'vuelo_desplazamiento';
       else this.motionState = 'vuelo_estacionario';
 
@@ -1818,11 +1890,14 @@ export class PlayerController {
       this.isBraking = false;
       this.boostRamp = 0;
       const isSlowWalk = this.keybinds.isActionDown('walkSlow', this.keys);
-      const isSprint = !isSlowWalk && !this.isAiming && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
+      const backpedaling = this.isGrounded && moveF < -0.14;
+      const isSprint = !isSlowWalk && !backpedaling && !this.isAiming
+        && (this.keybinds.isActionDown('sprintBoost', this.keys) || gp.sprintHeld);
       this.isBoosting = isSprint;
 
       const massSlowdown = this.heldItem ? 1 / (0.85 + (this.getHeldMass() ?? 0.4) * 0.16) : 1;
-      const maxGroundSpd = (isSlowWalk ? groundCfg.walkSpeed : isSprint ? groundCfg.sprintSpeed : groundCfg.runSpeed) * Math.min(1, massSlowdown);
+      const maxGroundSpd = (isSlowWalk || backpedaling ? groundCfg.walkSpeed : isSprint ? groundCfg.sprintSpeed : groundCfg.runSpeed)
+        * Math.min(1, massSlowdown);
 
       this._wishDir.set(0, 0, 0);
       this._wishDir.addScaledVector(camFwdFlat, moveF);
@@ -1868,6 +1943,7 @@ export class PlayerController {
 
       const prevGrounded = this.isGrounded;
       this._delta.copy(this.velocity);
+      this._surfVel.set(0, 0, 0);
       if (prevGrounded && this.groundSupportColliderId && this.vehicles.getSurfaceVelocityByColliderId(this.groundSupportColliderId, this._surfVel)) {
         this._delta.add(this._surfVel);
       }
@@ -1905,6 +1981,9 @@ export class PlayerController {
           }
         }
         this.position.copy(this.heroUp).multiplyScalar(sup.radius);
+        if (!prevGrounded && postRadVel <= -transCfg.softLandingMaxVy) {
+          this.callbacks.onHardLanding?.(this.position, sup.surface, -postRadVel);
+        }
         this.velocity.addScaledVector(this.heroUp, -postRadVel);
         this.isGrounded = true;
         this.coyoteTimer = groundCfg.coyoteTimeSec;
@@ -1930,22 +2009,30 @@ export class PlayerController {
 
       this._velTan.copy(this.velocity).addScaledVector(this.heroUp, -this.velocity.dot(this.heroUp));
       const horizSpeed = this._velTan.length();
+      // Animate the distance the hero actually covered, excluding movement of the supporting vehicle.
+      this.groundVelocity.subVectors(this.position, this.prevPosition).multiplyScalar(1 / dt).sub(this._surfVel);
+      this.groundVelocity.addScaledVector(this.heroUp, -this.groundVelocity.dot(this.heroUp));
+      const groundSpeed = this.groundVelocity.length();
       const turnRateGround = THREE.MathUtils.lerp(
         groundCfg.turnRateSlow,
         groundCfg.turnRateFast,
         THREE.MathUtils.clamp(horizSpeed / groundCfg.sprintSpeed, 0, 1)
       );
-      if (this.isAiming || this.isShielding) {
-        this.heroForward.lerp(camFwdFlat, 1 - Math.exp(-groundCfg.turnRateSlow * dt));
-        parallelTransportForward(this.heroUp, this.heroUp, this.heroForward);
-      } else if (hasInput && horizSpeed > 0.3 && this.combatState === 'none') {
-        this.heroForward.lerp(this._wishDir, 1 - Math.exp(-turnRateGround * dt));
-        parallelTransportForward(this.heroUp, this.heroUp, this.heroForward);
+      parallelTransportForward(this._prevUp, this.heroUp, this.heroForward);
+      const lockedFacing = this.lockedTarget && (this.isInCombat || this.isAiming);
+      if (!lockedFacing && this.combatState !== 'dodge') {
+        if (this.isAiming || this.isShielding) {
+          this.turnOnGround(camFwdFlat, groundCfg.turnRateSlow, dt);
+        } else if (hasInput && horizSpeed > 0.3 && this.combatState === 'none') {
+          this.turnOnGround(backpedaling ? camFwdFlat : this._wishDir, turnRateGround, dt);
+        }
       }
 
       if (this.landingTimer > 0) this.landingTimer = Math.max(0, this.landingTimer - dt);
 
       const finalRadVel = this.velocity.dot(this.heroUp);
+      const showLandingPose = this.landingTimer > 0
+        && (horizSpeed < 3.0 || this.landingTimer > this.normalLandingDuration * 0.5);
       if (this.combatState === 'light') this.motionState = 'golpe_ligero';
       else if (this.combatState === 'charged') this.motionState = 'golpe_cargado';
       else if (this.combatState === 'dodge') this.motionState = 'esquiva';
@@ -1953,18 +2040,19 @@ export class PlayerController {
       else if (this.isShielding) this.motionState = 'escudo';
       else if (this.isChargingJump && this.jumpHoldTimer > groundCfg.superJumpHoldDelaySec) this.motionState = 'supersalto_carga';
       else if (!this.isGrounded) this.motionState = finalRadVel > 1.5 ? 'salto' : 'caida';
-      else if (this.landingTimer > 0 && horizSpeed < 3.0) this.motionState = 'aterrizaje_normal';
-      else if (horizSpeed < 0.35) this.motionState = 'reposo';
-      else if (isSlowWalk || horizSpeed < 4.8) this.motionState = 'caminar';
-      else if (isSprint && horizSpeed > 13.0) this.motionState = 'sprint';
+      else if (showLandingPose) this.motionState = 'aterrizaje_normal';
+      else if (groundSpeed < 0.35) this.motionState = 'reposo';
+      else if (isSlowWalk || backpedaling || groundSpeed < 4.8) this.motionState = 'caminar';
+      else if (isSprint && groundSpeed > 13.0) this.motionState = 'sprint';
       else this.motionState = 'correr';
 
-      if (this.isGrounded && horizSpeed > 0.85 && this.combatState === 'none') {
-        const interval = isSlowWalk ? 0.52 : isSprint ? 0.22 : 0.34;
+      if (this.isGrounded && groundSpeed > 0.85 && this.combatState === 'none') {
+        const walking = this.motionState === 'caminar';
+        const interval = walking ? 0.52 : isSprint ? 0.22 : 0.34;
         this.footstepTimer += dt;
         if (this.footstepTimer >= interval) {
           this.footstepTimer = 0;
-          this.sound.playFootstep(this.currentSurface, isSprint ? 1.15 : isSlowWalk ? 0.55 : 0.85);
+          this.sound.playFootstep(this.currentSurface, isSprint ? 1.15 : walking ? 0.55 : 0.85);
         }
       }
     }
@@ -1982,9 +2070,12 @@ export class PlayerController {
     }
 
     if (this.lockedTarget && (this.isInCombat || this.isAiming)) {
-      const toward = this.lockedTarget.position.clone().sub(this.position);
+      const toward = this._right.subVectors(this.lockedTarget.position, this.position);
       toward.addScaledVector(this.heroUp, -toward.dot(this.heroUp));
-      if (toward.lengthSq() > 0.01) this.heroForward.lerp(toward.normalize(), 1 - Math.exp(-16 * dt)).normalize();
+      if (toward.lengthSq() > 0.01) {
+        if (this.isGrounded && !this.isFlying) this.turnOnGround(toward, groundCfg.turnRateSlow, dt);
+        else this.heroForward.lerp(toward.normalize(), 1 - Math.exp(-16 * dt)).normalize();
+      }
     }
     // Keep hero quaternion synced cleanly with local tangent basis
     this.computeHeroQuat(this.heroUp, this.heroForward, this.heroQuat);

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CityId, CityInfo, RegionId, SurfaceType } from '../types';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { WORLD_SITE_SPECS } from './worldSiteSpecs';
+import { sampleMountainRise, sampleOceanDepression } from './planetRelief';
 
 export const PLANET_RADIUS = GAMEPLAY_CONFIG.planet.radiusM; // 1400 m
 export const SEA_LEVEL = 0.0;
@@ -430,6 +431,45 @@ const SITE_GRADES=WORLD_SITE_SPECS.map(([id,x,z])=>{
   const dir=frame.centerDir.clone().multiplyScalar(PLANET_RADIUS).addScaledVector(frame.right,x).addScaledVector(frame.forward,z).normalize();
   return {dir,height:getBasePlanetElevation(dir)};
 });
+const RELIEF_REGION_BUFFERS = PLANET_REGIONS.map(region => ({
+  dir: region.centerDir,
+  inner: region.angularRadius * PLANET_RADIUS + 24,
+  outer: region.angularRadius * PLANET_RADIUS + 156,
+}));
+
+function reliefBufferWeight(dir: THREE.Vector3, center: THREE.Vector3, inner: number, outer: number): number {
+  const dot = dir.dot(center);
+  if (dot <= Math.cos(outer / PLANET_RADIUS)) return 1;
+  if (dot >= Math.cos(inner / PLANET_RADIUS)) return 0;
+  return smoothstep(inner, outer, Math.acos(clamp(dot, -1, 1)) * PLANET_RADIUS);
+}
+
+function reliefAwayFromRegions(dir: THREE.Vector3): number {
+  let weight = 1;
+  for (const region of RELIEF_REGION_BUFFERS) {
+    weight = Math.min(weight, reliefBufferWeight(dir, region.dir, region.inner, region.outer));
+    if (weight === 0) return 0;
+  }
+  for (const grade of SITE_GRADES) {
+    weight = Math.min(weight, reliefBufferWeight(dir, grade.dir, 146, 240));
+    if (weight === 0) return 0;
+  }
+  return weight;
+}
+
+/** Keep existing access paths and their verge grades when raising nearby ridges. */
+function reliefAwayFromHighways(dir: THREE.Vector3): number {
+  let weight = 1;
+  for (const { a, b, normal, spanAngle } of HIGHWAY_CORRIDORS) {
+    const plane = Math.abs(dir.dot(normal));
+    if (plane > Math.sin(143 / PLANET_RADIUS)) continue;
+    if (dir.angleTo(a.centerDir) + dir.angleTo(b.centerDir) > spanAngle + 0.045) continue;
+    weight = Math.min(weight, smoothstep(63, 143, Math.asin(plane) * PLANET_RADIUS));
+    if (weight === 0) return 0;
+  }
+  return weight;
+}
+
 function getAnalyticElevation(dir:THREE.Vector3):number {
   let h=getBasePlanetElevation(dir);
   for(const grade of SITE_GRADES){
@@ -438,6 +478,13 @@ function getAnalyticElevation(dir:THREE.Vector3):number {
     const blend=1-smoothstep(82,125,distance);
     const plane=(PLANET_RADIUS+grade.height)/dot-PLANET_RADIUS;
     h=h*(1-blend)+plane*blend;
+  }
+  if (h > 3.5) {
+    const mountain = sampleMountainRise(dir, PLANET_RADIUS);
+    if (mountain > 0) h += mountain * smoothstep(3.5, 15, h)
+      * reliefAwayFromRegions(dir) * reliefAwayFromHighways(dir);
+  } else if (h < -3.2) {
+    h -= sampleOceanDepression(dir, -h) * reliefAwayFromRegions(dir);
   }
   return h;
 }

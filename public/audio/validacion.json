@@ -1,0 +1,38 @@
+[
+  {
+    "file": "MX_HorizonteLibre.wav",
+    "bytes": 6826712,
+    "pcmBits": 16,
+    "channels": 2,
+    "sampleRate": 48000,
+    "tempo": 108,
+    "frames": 1706667,
+    "durationSeconds": 35.5555625,
+    "peakDbFS": -4.31,
+    "rmsDbFS": -17.23,
+    "seamPcmDelta": {
+      "left": -95,
+      "right": -99,
+      "maxNearby": 3650
+    },
+    "sha256": "956c2998e7f1a77d67b8e0a49d99bbd42527747419a9429a124ac451eadcb973"
+  },
+  {
+    "file": "MX_PulsoDeAltura.wav",
+    "bytes": 6826712,
+    "pcmBits": 16,
+    "channels": 2,
+    "sampleRate": 48000,
+    "tempo": 108,
+    "frames": 1706667,
+    "durationSeconds": 35.5555625,
+    "peakDbFS": -3.21,
+    "rmsDbFS": -15.9,
+    "seamPcmDelta": {
+      "left": 69,
+      "right": 89,
+      "maxNearby": 4616
+    },
+    "sha256": "39ebc3e7b950f0e3e80d249f3673a10356e02ecdec29bbdce030d9dc43f2bf57"
+  }
+]

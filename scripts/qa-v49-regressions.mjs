@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const directory = path.resolve('output/v49/regressions');
+const relativeDirectory = process.env.IMPACT_REGRESSION_OUTPUT ?? 'output/v49/regressions';
+const previewPort = process.env.IMPACT_REGRESSION_PORT ?? '4177';
+const directory = path.resolve(relativeDirectory);
 fs.mkdirSync(directory, {recursive:true});
 const suites = [
   ['qa-v48','output/v48/new-cases','v48-actions'],
@@ -13,9 +15,9 @@ const suites = [
 const outcomes=[];
 for (const [name, destination, label] of suites) {
   const source = fs.readFileSync(`scripts/${name}.mjs`, 'utf8')
-    .replaceAll('127.0.0.1:4175', '127.0.0.1:4177')
-    .replaceAll(destination, `output/v49/regressions/${label}`)
-    .replaceAll('output/v48/new-cases.log', 'output/v49/regressions/v48-actions.log');
+    .replaceAll('127.0.0.1:4175', `127.0.0.1:${previewPort}`)
+    .replaceAll(destination, `${relativeDirectory}/${label}`)
+    .replaceAll('output/v48/new-cases.log', `${relativeDirectory}/v48-actions.log`);
   const file = path.join(directory, `${name}.mjs`);
   fs.writeFileSync(file, source);
   const result = spawnSync(process.execPath, [file], {encoding:'utf8'});

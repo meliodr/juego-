@@ -94,7 +94,8 @@ export class ActivityManager {
     private readonly destructibles: DestructibleSystem,
     private readonly sound: SoundEngine,
     private readonly onReward?: (deltaTrust: number, kind: 'rescue' | 'combat' | 'challenge') => void,
-    sites:WorldSite[]=[]
+    sites:WorldSite[]=[],
+    private readonly showEncounters = true,
   ) {
     // Define spherical activities spanning all 7 cities around the globe
     const cTrig = spherePoint('central', 18, 0.25, 18);
@@ -293,6 +294,7 @@ export class ActivityManager {
 
       grp.position.copy(d.triggerPos);
       grp.quaternion.setFromUnitVectors(UP_Y, d.triggerUp);
+      grp.visible = false;
       this.scene.add(grp);
       this.triggerMarkers.set(d.id, grp);
     }
@@ -678,7 +680,7 @@ export class ActivityManager {
     for (const d of this.defs) {
       const m = this.triggerMarkers.get(d.id);
       if (!m) continue;
-      const show = this.activeId === null && this.available(d) && d.triggerPos.distanceToSquared(playerPos)<800*800;
+      const show = this.showEncounters && this.activeId === null && this.available(d) && d.triggerPos.distanceToSquared(playerPos)<800*800;
       m.visible = show;
       if (show) m.scale.setScalar(1 + Math.sin(elapsed * 3.2) * 0.08);
     }

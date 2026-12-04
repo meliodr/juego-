@@ -5,6 +5,9 @@ import { CollisionWorld } from './collision';
 import { DestructibleSystem } from './destructibles';
 import { RegionManager } from './regionManager';
 import { addArenaGenerator } from './portableGenerator';
+import { MapYard } from './mapYard';
+import { buildCityDistricts, type CityDistrictReport } from './cityDistricts';
+import { addCityStreetLife } from './cityStreetLife';
 import { VehicleSystem } from '../gameplay/vehicles';
 import { NpcSystem } from '../gameplay/npcSystem';
 import { EnemySystem } from '../gameplay/enemies';
@@ -33,7 +36,10 @@ export interface WorldRefs {
   spawnArenaPreset: (kind: 'car' | 'heavy_crate' | 'robot_heavy' | 'rival_flyer' | 'support_unit') => void;
   polishCourse: PolishCourseInfo;
   arenaSmallPadPos: THREE.Vector3;
+  workshopYard: MapYard;
   highways: HighwayProfile[];
+  cityDistricts: CityDistrictReport[];
+  centralAvenueMaterials: readonly THREE.MeshStandardMaterial[];
 }
 
 export function buildWorld(
@@ -55,6 +61,8 @@ export function buildWorld(
   const matMarketWarm = new THREE.MeshStandardMaterial({ color: 0xd99b4e, roughness: 0.72 });
   const matAsphalt = new THREE.MeshStandardMaterial({ map: tex.asphaltRoad, roughness: 0.9 });
   const matSidewalk = new THREE.MeshStandardMaterial({ color: 0xc2beb6, roughness: 0.88 });
+  const centralAsphalt = matAsphalt.clone();
+  const centralSidewalk = new THREE.MeshStandardMaterial({ color: 0xc9c3b7, map: tex.asphaltSidewalk, roughness: .9 });
   const matHazard = new THREE.MeshStandardMaterial({ map: tex.hazardPad, roughness: 0.7 });
   const matCraneYellow = new THREE.MeshStandardMaterial({ color: 0xd99b26, roughness: 0.5 });
   const matRustSteel = new THREE.MeshStandardMaterial({ color: 0x56606b, roughness: 0.48, metalness: 0.55 });
@@ -239,9 +247,9 @@ export function buildWorld(
     const h = makeRegionHelper('central');
     // Curved Avenue & Sidewalks tiled in 35m strips so roads conform smoothly to globe
     for (let z = -175; z <= 175; z += 35) {
-      h.addBox({ lx: 0, lyOffset: 0.04, lz: z, w: 20, h: 0.14, d: 36, mat: matAsphalt, surface: 'asphalt', tag: 'road' });
-      h.addBox({ lx: -17, lyOffset: 0.04, lz: z, w: 12, h: 0.24, d: 36, mat: matSidewalk, surface: 'concrete', tag: 'road' });
-      h.addBox({ lx: 17, lyOffset: 0.04, lz: z, w: 12, h: 0.24, d: 36, mat: matSidewalk, surface: 'concrete', tag: 'road' });
+      h.addBox({ lx: 0, lyOffset: 0.04, lz: z, w: 20, h: 0.14, d: 36, mat: centralAsphalt, surface: 'asphalt', tag: 'road' });
+      h.addBox({ lx: -17, lyOffset: 0.04, lz: z, w: 12, h: 0.24, d: 36, mat: centralSidewalk, surface: 'concrete', tag: 'road' });
+      h.addBox({ lx: 17, lyOffset: 0.04, lz: z, w: 12, h: 0.24, d: 36, mat: centralSidewalk, surface: 'concrete', tag: 'road' });
     }
     for (let x = -140; x <= 140; x += 35) {
       if (Math.abs(x) < 12) continue;
@@ -250,7 +258,7 @@ export function buildWorld(
     }
 
     // Torre Norte & Financial Towers
-    h.addSkirtedBuilding(0, -120, 30, 26, 68, matGlassBlue, 0, 'torre_norte');
+    h.addSkirtedBuilding(-88, -128, 30, 26, 68, matGlassBlue, 0, 'torre_norte');
     h.addSkirtedBuilding(-42, -92, 26, 26, 56, matGlassBlue);
     h.addSkirtedBuilding(42, -92, 26, 26, 60, matGlassTeal);
     // Commercial Plaza buildings
@@ -376,7 +384,6 @@ export function buildWorld(
       h.addBox({ id: `ship_${sid}_hull`, lx: sx, lyOffset: 4.5, lz: sz, w: 18, h: 8, d: 58, mat: new THREE.MeshStandardMaterial({ color: col }), surface: 'metal', isClimbableRoof: true, tag: 'ship' });
       h.addBox({ id: `ship_${sid}_bridge`, lx: sx, lyOffset: 12.5, lz: sz + 18, w: 13, h: 8, d: 11, mat: matConcreteLight, surface: 'metal', isClimbableRoof: true, tag: 'ship' });
     }
-    h.addSkirtedBuilding(-48, 38, 26, 20, 18, matConcreteLight);
     h.addSkirtedBuilding(48, 38, 28, 20, 22, matGlassTeal);
 
     destructibles.addWallModuleOnFrame(h.frame, 'puerto_delta', 'pue_wall_1', 'puerto_delta', 28, 0.25, 4, 5.2, 4.2, 0.9, 0xe0dad0, 'reinforced_concrete');
@@ -523,7 +530,11 @@ export function buildWorld(
   const arenaHelper = makeRegionHelper('zona_pruebas');
   const fArena = arenaHelper.frame;
   addArenaGenerator(destructibles, fArena);
-  arenaHelper.addBox({ lx: 0, lyOffset: 0.05, lz: 0, w: 170, h: 0.25, d: 170, mat: matSidewalk, surface: 'concrete', tag: 'road', castShadow: false });
+  const arenaDeckHeight = 0.25;
+  const arenaDeckTop = arenaHelper.addBox({ lx: 0, lyOffset: 0.05, lz: 0, w: 170, h: arenaDeckHeight, d: 170,
+    mat: matSidewalk, surface: 'concrete', tag: 'road', castShadow: false })
+    .clone().addScaledVector(fArena.up, arenaDeckHeight / 2);
+  const workshopYard = new MapYard(regions, collision, destructibles, vehicles, arenaDeckTop);
   arenaHelper.addBox({ lx: 0, lyOffset: 0.16, lz: 0, w: 16, h: 0.18, d: 16, mat: matHazard, surface: 'concrete', tag: 'road', castShadow: false });
 
   destructibles.addWallModuleOnFrame(fArena, 'zona_pruebas', 'arena_wall_wood', 'zona_pruebas', -24, 0.28, -24, 5.4, 4.6, 0.9, 0x8b623e, 'light_wood');
@@ -620,6 +631,8 @@ export function buildWorld(
       role:i%2?'trabajador':'visitante',homeNodeId:ids[i%2],workNodeId:ids[2],parkNodeId:ids[1],errandNodeIds:[ids[3]],shirtHex:[0x8a6750,0x5d7d83,0x806587,0x8c8a54][i],scheduleOffsetH:i*.8-1});
   }
 
+  const cityDistricts = buildCityDistricts(regions, destructibles);
+  addCityStreetLife(regions, destructibles, vehicles);
   const railConcrete = new THREE.MeshStandardMaterial({ color: 0x918d82, roughness: 0.9 });
   const highways = buildHighways(regions.highwayGroup, collision, matAsphalt, railConcrete);
   const pilot = highways.find(road => road.id === PILOT_HIGHWAY);
@@ -680,6 +693,9 @@ export function buildWorld(
     spawnArenaPreset,
     polishCourse,
     arenaSmallPadPos: smallPadPos,
+    workshopYard,
     highways,
+    cityDistricts,
+    centralAvenueMaterials: [centralAsphalt, centralSidewalk],
   };
 }

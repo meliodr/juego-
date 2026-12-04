@@ -45,7 +45,9 @@ export const GAMEPLAY_CONFIG = {
     airCatchMinUpVel: 2.5, // m/s: velocidad vertical mínima garantizada al activar vuelo cayendo
     hoverStopRate: 8.8, // 1/s: amortiguación exponencial al soltar dirección para flotar sin oscilar
     brakeDrag: 12.0, // 1/s: frenado aéreo activo (X)
+    brakePoseHoldSec: 0.26, // s: tiempo de postura visible tras absorber la velocidad
     reverseBoostMult: 1.75, // multiplicador de respuesta al invertir dirección en vuelo
+    urbanTurnBoost: 0.55, // incremento máximo de respuesta a giros urbanos durante vuelo sin apuntar
     tapRampDuration: 0.16, // s: rampa inicial anti-sobresalto en toques breves
     minTapFactor: 0.18, // factor mínimo de velocidad en toque instantáneo
     verticalSpeedNormal: 16.0, // m/s: velocidad vertical independiente con Espacio/C
@@ -118,6 +120,8 @@ export const GAMEPLAY_CONFIG = {
   },
   combat: {
     strikeBufferSec: 0.14,
+    lightContactT: 0.35, // fase normalizada de contacto compartida con la pose
+    chargedContactT: 0.50,
     comboFinisherDamageScale: 1.35,
     comboFinisherKnockScale: 1.8,
     lightDamage: 24,

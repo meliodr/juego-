@@ -1,11 +1,20 @@
-import { GameSettings, SurfaceType } from '../types';
+import type { GameSettings, SurfaceType } from '../types';
+import { FlightScore, holdAudioParam } from './flightScore';
+import { ImpactSamples, type PanelSound } from './impactSamples';
+
+const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private playbackGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
+  private musicDuck: GainNode | null = null;
+  private ambienceDuck: GainNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private airGain: GainNode | null = null;
+  private airFilter: BiquadFilterNode | null = null;
   private urbanGain: GainNode | null = null;
   private coastGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -14,12 +23,20 @@ export class SoundEngine {
   private started = false;
   private masterVol = 0.78;
   private musicVol = 0.35;
-  private musicTimer = 0;
-  private chordStep = 0;
+  private score: FlightScore | null = null;
+  private samples: ImpactSamples | null = null;
+  private scorePlaying = false;
+  private pauseTimer: number | null = null;
+  private previousFlightSpeed: number | null = null;
+  private boostAir = 0;
+  private brakeAir = 0;
+  private duckUntil = 0;
+  private duckDepth = 0;
+  private lastCollisionAt = -Infinity;
 
   public unlock(): void {
     if (this.started) {
-      if (this.ctx && this.ctx.state === 'suspended') {
+      if (this.scorePlaying && this.ctx?.state === 'suspended') {
         this.ctx.resume().catch(() => {});
       }
       return;
@@ -30,11 +47,27 @@ export class SoundEngine {
     this.ctx = new AudioCtx();
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.value = this.masterVol;
-    this.masterGain.connect(this.ctx.destination);
+    this.playbackGain = this.ctx.createGain();
+    this.playbackGain.gain.value = this.scorePlaying ? 1 : 0;
+    const peakControl = this.ctx.createDynamicsCompressor();
+    peakControl.threshold.value = -6;
+    peakControl.knee.value = 4;
+    peakControl.ratio.value = 12;
+    peakControl.attack.value = 0.003;
+    peakControl.release.value = 0.14;
+    this.masterGain.connect(this.playbackGain);
+    this.playbackGain.connect(peakControl);
+    peakControl.connect(this.ctx.destination);
 
     this.musicGain = this.ctx.createGain();
-    this.musicGain.gain.value = this.musicVol * 0.24;
+    this.musicGain.gain.value = this.musicVol * 0.86;
     this.musicGain.connect(this.masterGain);
+    this.musicDuck = this.ctx.createGain();
+    this.musicDuck.connect(this.musicGain);
+    this.score = new FlightScore(this.ctx, this.musicDuck);
+    this.score.setPlaying(this.scorePlaying);
+    this.ambienceDuck = this.ctx.createGain();
+    this.ambienceDuck.connect(this.masterGain);
 
     // Create 2-second white noise buffer for wind, surf, impacts & footsteps
     const sr = this.ctx.sampleRate;
@@ -56,8 +89,27 @@ export class SoundEngine {
     this.windGain.gain.value = 0.01;
     windSrc.connect(this.windFilter);
     this.windFilter.connect(this.windGain);
-    this.windGain.connect(this.masterGain);
+    this.windGain.connect(this.ambienceDuck);
     windSrc.start();
+
+    // Two offsets decorrelate the hiss while the wind body stays centered.
+    const stereoAir = this.ctx.createChannelMerger(2);
+    for (const [channel, offset] of [0.29, 1.17].entries()) {
+      const air = this.ctx.createBufferSource();
+      air.buffer = this.noiseBuffer;
+      air.loop = true;
+      air.connect(stereoAir, 0, channel);
+      air.start(0, offset);
+    }
+    this.airFilter = this.ctx.createBiquadFilter();
+    this.airFilter.type = 'bandpass';
+    this.airFilter.frequency.value = 1300;
+    this.airFilter.Q.value = 0.62;
+    this.airGain = this.ctx.createGain();
+    this.airGain.gain.value = 0;
+    stereoAir.connect(this.airFilter);
+    this.airFilter.connect(this.airGain);
+    this.airGain.connect(this.ambienceDuck);
 
     // 2. Urban ambient rumble (low distant city hum)
     const urbSrc = this.ctx.createBufferSource();
@@ -70,8 +122,8 @@ export class SoundEngine {
     this.urbanGain.gain.value = 0.06;
     urbSrc.connect(urbFilter);
     urbFilter.connect(this.urbanGain);
-    this.urbanGain.connect(this.masterGain);
-    urbSrc.start();
+    this.urbanGain.connect(this.ambienceDuck);
+    urbSrc.start(0, 0.43);
 
     // 3. Coastal ocean surf & sea breeze
     const coastSrc = this.ctx.createBufferSource();
@@ -85,8 +137,8 @@ export class SoundEngine {
     this.coastGain.gain.value = 0.0;
     coastSrc.connect(coastFilter);
     coastFilter.connect(this.coastGain);
-    this.coastGain.connect(this.masterGain);
-    coastSrc.start();
+    this.coastGain.connect(this.ambienceDuck);
+    coastSrc.start(0, 0.97);
 
     // Reuse a bounded continuous voice; no new audio nodes per damage tick.
     this.opticGain = this.ctx.createGain();
@@ -100,6 +152,7 @@ export class SoundEngine {
     this.opticTone.connect(opticFilter); opticFilter.connect(this.opticGain);
     this.opticTone.start();
     this.started = true;
+    this.samples = new ImpactSamples(this.ctx, this.masterGain);
   }
 
   public setOpticBlast(active: boolean, power = 0): void {
@@ -115,69 +168,110 @@ export class SoundEngine {
       this.masterGain.gain.setTargetAtTime(this.masterVol, this.ctx.currentTime, 0.05);
     }
     if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(this.musicVol * 0.24, this.ctx.currentTime, 0.08);
+      this.musicGain.gain.setTargetAtTime(this.musicVol * 0.86, this.ctx.currentTime, 0.08);
     }
   }
 
-  public updateAmbience(dt: number, elapsed: number, speedMps: number, altitudeM: number, coastalFactor: number, isBraking: boolean): void {
-    if (!this.started || !this.ctx || !this.windGain || !this.windFilter || !this.urbanGain || !this.coastGain) return;
+  public updateAmbience(
+    dt: number,
+    elapsed: number,
+    speedMps: number,
+    altitudeM: number,
+    coastalFactor: number,
+    isBraking: boolean,
+    flying: boolean,
+    boosting = false,
+  ): void {
+    if (!this.scorePlaying || !this.ctx || !this.windGain || !this.windFilter
+      || !this.airGain || !this.airFilter || !this.urbanGain || !this.coastGain) return;
     const now = this.ctx.currentTime;
 
-    // Wind scales organically with speed + slight altitude breeze + brake flare
-    const speedT = Math.min(1, speedMps / 170);
-    const altBreeze = Math.min(0.14, altitudeM / 450);
-    const targetWindGain = 0.015 + speedT * 0.34 + altBreeze + (isBraking && speedMps > 8 ? 0.14 : 0);
-    const targetWindFreq = 260 + speedT * 1450 + (isBraking ? 420 : 0);
-    this.windGain.gain.setTargetAtTime(targetWindGain, now, 0.08);
-    this.windFilter.frequency.setTargetAtTime(targetWindFreq, now, 0.08);
+    const speed = clamp01(speedMps / (flying ? 165 : 54));
+    const height = clamp01(altitudeM / 340);
+    const acceleration = this.previousFlightSpeed === null
+      ? 0
+      : (speedMps - this.previousFlightSpeed) / Math.max(dt, 1 / 120);
+    this.previousFlightSpeed = flying ? speedMps : null;
+    const thrust = flying && !isBraking
+      ? Math.max(boosting ? 0.72 + speed * 0.28 : 0, clamp01(acceleration / 55) * 0.55)
+      : 0;
+    const airbrake = flying && isBraking ? clamp01((speedMps - 3) / 27) : 0;
+    const boostTime = thrust > this.boostAir ? 0.07 : 0.26;
+    const brakeTime = airbrake > this.brakeAir ? 0.035 : 0.17;
+    this.boostAir += (thrust - this.boostAir) * (1 - Math.exp(-dt / boostTime));
+    this.brakeAir += (airbrake - this.brakeAir) * (1 - Math.exp(-dt / brakeTime));
+    const body = 0.013 + speed * (flying ? 0.18 : 0.035) + height * 0.026 + this.boostAir * 0.12;
+    const hiss = 0.008 + speed * (flying ? 0.06 : 0.019) + this.boostAir * 0.034 + this.brakeAir * 0.18;
+    this.windGain.gain.setTargetAtTime(body, now, 0.065);
+    this.windFilter.frequency.setTargetAtTime(260 + speed * 920 + this.boostAir * 460 - this.brakeAir * 130, now, 0.065);
+    this.airGain.gain.setTargetAtTime(hiss, now, 0.035);
+    this.airFilter.frequency.setTargetAtTime(1240 + speed * 460 + this.brakeAir * 1350, now, 0.045);
 
-    // Crossfade city hum <-> rhythmic ocean surf
-    const altAtten = Math.max(0.15, 1 - altitudeM / 280);
-    const surfWave = 0.65 + 0.35 * Math.sin(elapsed * 0.65);
-    this.urbanGain.gain.setTargetAtTime((1 - coastalFactor) * 0.085 * altAtten, now, 0.2);
-    this.coastGain.gain.setTargetAtTime(coastalFactor * 0.115 * surfWave * altAtten, now, 0.2);
+    const coast = clamp01(coastalFactor);
+    const groundWeight = 1 - 0.90 * height;
+    const surfWave = 0.73 + 0.21 * Math.sin(elapsed * 0.65) + 0.06 * Math.sin(elapsed * 1.19);
+    this.urbanGain.gain.setTargetAtTime((1 - coast) * 0.07 * groundWeight, now, 0.26);
+    this.coastGain.gain.setTargetAtTime(coast * 0.105 * surfWave * groundWeight, now, 0.26);
 
-    // Subtle atmospheric cinematic instrumental pad underscore
-    this.musicTimer -= dt;
-    if (this.musicTimer <= 0 && this.musicVol > 0.02) {
-      this.musicTimer = 7.5;
-      this.playPadChord();
-    }
+    this.score?.update(dt, speedMps, flying, boosting, isBraking);
   }
 
-  private playPadChord(): void {
-    if (!this.ctx || !this.musicGain) return;
-    const chords = [
-      [146.83, 220.0, 293.66, 329.63], // Dsus2
-      [130.81, 196.0, 246.94, 293.66], // Cmaj9
-      [110.0, 164.81, 220.0, 261.63],  // Am7
-      [174.61, 220.0, 261.63, 329.63], // Fmaj7
-    ];
-    const notes = chords[this.chordStep % chords.length];
-    this.chordStep++;
-    const now = this.ctx.currentTime;
-
-    for (const freq of notes) {
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      const flt = this.ctx.createBiquadFilter();
-      osc.type = 'triangle';
-      osc.frequency.value = freq;
-      flt.type = 'lowpass';
-      flt.frequency.value = 620;
-      g.gain.setValueAtTime(0.0001, now);
-      g.gain.linearRampToValueAtTime(0.075, now + 2.2);
-      g.gain.exponentialRampToValueAtTime(0.0008, now + 7.6);
-      osc.connect(flt);
-      flt.connect(g);
-      g.connect(this.musicGain);
-      osc.start(now);
-      osc.stop(now + 7.8);
+  public setScorePlaying(playing: boolean): void {
+    if (this.scorePlaying === playing) return;
+    this.scorePlaying = playing;
+    this.score?.setPlaying(playing);
+    const context = this.ctx;
+    const gain = this.playbackGain?.gain;
+    if (!context || !gain) return;
+    if (this.pauseTimer !== null) {
+      window.clearTimeout(this.pauseTimer);
+      this.pauseTimer = null;
     }
+    const now = context.currentTime;
+    holdAudioParam(gain, now);
+    gain.linearRampToValueAtTime(playing ? 1 : 0, now + (playing ? 0.15 : 0.11));
+    if (playing) {
+      if (context.state === 'suspended') void context.resume().catch(() => {});
+      return;
+    }
+    this.previousFlightSpeed = null;
+    this.boostAir = 0;
+    this.brakeAir = 0;
+    this.setOpticBlast(false);
+    this.pauseTimer = window.setTimeout(() => {
+      this.pauseTimer = null;
+      if (context.state !== 'running' || this.scorePlaying) return;
+      void context.suspend().then(() => {
+        // Resume may have been requested while suspend was still in flight.
+        if (this.scorePlaying) return context.resume();
+      }).catch(() => {});
+    }, 165);
+  }
+
+  public getScoreState() {
+    return this.score?.getState(this.playbackGain?.gain.value ?? 0) ?? null;
+  }
+
+  private makeRoomForImpact(depth: number, holdSeconds: number): void {
+    if (!this.ctx || !this.musicDuck || !this.ambienceDuck || !this.scorePlaying) return;
+    const now = this.ctx.currentTime;
+    this.duckDepth = Math.max(depth, now < this.duckUntil ? this.duckDepth : 0);
+    this.duckUntil = Math.max(this.duckUntil, now + holdSeconds);
+    const music = this.musicDuck.gain;
+    const ambience = this.ambienceDuck.gain;
+    holdAudioParam(music, now);
+    holdAudioParam(ambience, now);
+    music.setTargetAtTime(1 - this.duckDepth, now, 0.018);
+    ambience.setTargetAtTime(1 - this.duckDepth * 0.68, now, 0.02);
+    music.setTargetAtTime(1, this.duckUntil, 0.24);
+    ambience.setTargetAtTime(1, this.duckUntil, 0.19);
   }
 
   public playFootstep(surface: SurfaceType, intensity = 0.8): void {
     if (!this.started || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    const sampleFamily = surface === 'concrete' || surface === 'asphalt' ? 'stepConcrete'
+      : surface === 'wood' ? 'stepWood' : surface === 'grass' ? 'stepGrass' : null;
+    if (sampleFamily && this.samples?.play(sampleFamily, intensity, 0.09)) return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -302,9 +396,11 @@ export class SoundEngine {
     osc.stop(now + 0.26);
   }
 
-  public playPanelBreak(): void {
+  public playPanelBreak(material: PanelSound = 'hard'): void {
     if (!this.started || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+    this.makeRoomForImpact(0.31, 0.12);
+    if (this.samples?.play(material, 1.1, 0.10)) return;
     // Heavy concrete crack + rumble
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
@@ -340,6 +436,7 @@ export class SoundEngine {
   public playImpactSlam(isWater = false): void {
     if (!this.started || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+    this.makeRoomForImpact(0.58, 0.22);
 
     // Deep chest-thumping shockwave sub-bass
     const osc = this.ctx.createOscillator();
@@ -370,9 +467,13 @@ export class SoundEngine {
     src.start(now, 0.4, 0.78);
   }
 
-  public playHardCollision(): void {
+  public playHardCollision(material: 'metal' | 'hard' = 'hard'): void {
     if (!this.started || !this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
+    if (now - this.lastCollisionAt < 0.095) return;
+    this.lastCollisionAt = now;
+    this.makeRoomForImpact(0.23, 0.10);
+    if (this.samples?.play(material, 1, 0.10)) return;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
     osc.type = 'triangle';
@@ -389,6 +490,8 @@ export class SoundEngine {
   public playPunch(heavy = false): void {
     if (!this.started || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+    if (heavy) this.makeRoomForImpact(0.32, 0.13);
+    if (this.samples?.play('punch', heavy ? 1 : 0.62, 0.055)) return;
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
     osc.type = 'sine';
@@ -451,6 +554,7 @@ export class SoundEngine {
 
   public playTreeFall(): void {
     if (!this.started || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
+    if (this.samples?.play('wood', 1, 0.12)) return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;

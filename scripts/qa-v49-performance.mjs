@@ -1,13 +1,18 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import {chromium} from 'playwright-core';
 
-const desktop = await chromium.launch({channel:'chrome',headless:true});
 const out = process.env.IMPACT_BENCH_OUTPUT ?? 'output/v49/performance.json';
 const results = [];
-fs.mkdirSync('output/v49',{recursive:true});
+fs.mkdirSync(path.dirname(out),{recursive:true});
 const phaseSeconds = Number(process.env.IMPACT_PHASE_SECONDS ?? 20);
 const sequences = Number(process.env.IMPACT_BENCH_REPETITIONS ?? 3);
 const versions = process.env.IMPACT_BENCH_VERSIONS?.split(',') ?? ['v48','v49'];
+const previewPorts = {v48:4175, v49:4177, v50:4180, v52:4183, v53:4184};
+if (versions.some(version => !Object.hasOwn(previewPorts,version))) throw new Error('Versión de prueba desconocida');
+const routes = versions.includes('v53') ? ['central-combat','bruma-flight','puerto-flight']
+  : ['central-combat','cumbre-canon-road','puerto-flight'];
+const desktop = await chromium.launch({channel:'chrome',headless:true});
 try {
   for (let rep = 0; rep < sequences; rep++) for (const version of (rep % 2 === 0 ? versions : versions.slice().reverse())) {
     const page = await desktop.newPage({viewport:{width:1920,height:1080}});
@@ -16,12 +21,12 @@ try {
       Math.random = () => {seed = (Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296;};
     });
     const first = Date.now();
-    await page.goto(`http://127.0.0.1:${version==='v48'?4175:4177}/`);
+    await page.goto(`http://127.0.0.1:${previewPorts[version]}/`);
     await page.waitForFunction(() => window.__IMPACT_DEMO__?.getBahiaPilot().status==='ready');
     const coldReadyMs = Date.now() - first;
     await page.evaluate(() => window.__IMPACT_DEMO__.startSandbox());
     await page.waitForTimeout(3000);
-    for (const route of ['central-combat','cumbre-canon-road','puerto-flight']) {
+    for (const route of routes) {
       const data = await page.evaluate(async ({route,phaseSeconds}) => {
         const q=window.__IMPACT_DEMO__;
         q.setWorldTimeForQa(10.2);
@@ -32,6 +37,9 @@ try {
           const [x,y,z]=[-1344.201859,401.835008,34.292092];
           q.teleportToLatLon(Math.asin(y/Math.hypot(x,y,z))*180/Math.PI,Math.atan2(x,z)*180/Math.PI,7,true);
           q.setCameraPitchForQa(-0.41);
+        }else if(route==='bruma-flight'){
+          q.teleportToLatLon(5.74,20.97,78,true);
+          q.setCameraPitchForQa(-0.26);
         }else{
           q.teleportToRegion('puerto_delta',61,45,20,true);
           q.setCameraPitchForQa(-0.26);

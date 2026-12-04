@@ -1,8 +1,7 @@
-IMPACT: BEYOND — V49 / PUERTO DELTA
+IMPACT: BEYOND 0.1.0 · edición web
 
-Jugar en la copia de trabajo
-http://127.0.0.1:4177/?v49=1
+Abre http://127.0.0.1:4190/ para entrar a pie, sobrevolar Central o probar
+la física en el Patio de Carga y la Manzana de Talleres.
 
-Pulsa Enter para aceptar la alerta junto al almacén.
-Consulta V49.md para controles, pruebas, capturas y recuperación.
-La referencia de V48 se conserva en la rama experiment/world-life-v48.
+Consulta README.md para arrancar el juego desde el código y ver los
+controles, las pruebas y los créditos.

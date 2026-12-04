@@ -37,6 +37,7 @@ export interface UnifiedVehicle {
   variant: 'sedan' | 'suv' | 'van' | 'pickup' | 'truck';
   mesh: THREE.Group;
   bodyMat: THREE.MeshStandardMaterial;
+  onDisabled?: (vehicle: UnifiedVehicle) => void;
   baseColor: number;
   position: THREE.Vector3;
   velocity: THREE.Vector3;
@@ -286,6 +287,9 @@ export class VehicleSystem {
     cruiseSpeed?: number;
     mass?: number;
     permanent?: boolean;
+    dimensions?: { width: number; height: number; length: number };
+    health?: number;
+    onDisabled?: (vehicle: UnifiedVehicle) => void;
   }): UnifiedVehicle {
     const g = new THREE.Group();
     const bodyMat = new THREE.MeshStandardMaterial({
@@ -347,7 +351,14 @@ export class VehicleSystem {
     const defaultMass =
       opts.mass ??
       (isTruck ? 3.1 : opts.variant === 'van' ? 2.1 : opts.variant === 'pickup' ? 1.8 : opts.variant === 'suv' ? 1.6 : 1.2);
-    const halfHeight = Math.max(1.08 + cabH + 0.04, isTruck ? 2.30 : 0) * 0.5;
+    const halfHeight = (opts.dimensions?.height ?? Math.max(1.08 + cabH + 0.04, isTruck ? 2.30 : 0)) * 0.5;
+    const halfWidth = opts.dimensions ? opts.dimensions.width * 0.5 : bodyW * 0.5 + 0.14;
+    const halfLength = opts.dimensions ? opts.dimensions.length * 0.5 : bodyLen * 0.5 + 0.06;
+    const health = opts.health ?? (isTruck ? 105 : 65);
+    if (opts.dimensions) {
+      const bounds = new THREE.Box3().setFromObject(g).getSize(new THREE.Vector3());
+      g.scale.set(opts.dimensions.width / bounds.x, opts.dimensions.height / bounds.y, opts.dimensions.length / bounds.z);
+    }
 
     const underbodyY = 0.72 - bodyH * 0.5 - halfHeight;
     const up = (opts.up ?? getUpAt(opts.pos)).clone().normalize();
@@ -378,15 +389,16 @@ export class VehicleSystem {
       angVel: new THREE.Vector3(),
       up: up.clone(),
       forward: forward.clone(),
-      radius: isTruck ? 2.0 : 1.65,
-      halfWidth: bodyW * 0.5 + 0.14,
+      radius: opts.dimensions ? Math.max(halfLength, halfWidth) : isTruck ? 2.0 : 1.65,
+      halfWidth,
       halfHeight,
       // The inner chassis is higher than the wheels and the collider's bottom.
       carryContacts: [new THREE.Vector3(0.34, underbodyY, -0.32), new THREE.Vector3(0.34, underbodyY, 0.32)],
-      halfLength: bodyLen * 0.5 + 0.06,
+      halfLength,
       mass: defaultMass,
-      hp: isTruck ? 105 : 65,
-      maxHp: isTruck ? 105 : 65,
+      hp: health,
+      maxHp: health,
+      onDisabled: opts.onDisabled,
       damageState: 'intact',
       mode: opts.mode,
       wasThrown: false,
@@ -564,7 +576,9 @@ export class VehicleSystem {
 
     v.hp = Math.max(0, v.hp - amount);
     if (v.hp <= 0) {
+      const firstDisable = v.damageState !== 'disabled';
       v.damageState = 'disabled';
+      if (firstDisable) v.onDisabled?.(v);
       this.detachAutopilotAndDriver(v, 'disabled');
       v.bodyMat.color.setHex(0x28292b);
       v.bodyMat.roughness = 0.88;

@@ -1,10 +1,14 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CityId, RegionId } from '../types';
 import { CollisionWorld } from './collision';
 import { ImpactEvent } from './destructibles';
 import { getHighwayProfiles, PILOT_HIGHWAY } from './roads';
 import { WORLD_SITE_SPECS } from './worldSiteSpecs';
-import { HIGHWAY_LINKS, PLANET_RADIUS, PLANET_REGIONS, SEA_LEVEL, TangentFrame, clamp, getPlanetElevation, getRegionDef, getUpAt, makeTangentFrame, placeOnSphere } from './planet';
+import { createForestCover, forestHighwayClearance, forestMoisture, GlobePointIndex } from './forestCover';
+import type { ForestPatch } from './forestCover';
+import { getV52NatureKind } from './natureV52';
+import { HIGHWAY_LINKS, PLANET_RADIUS, PLANET_REGIONS, SEA_LEVEL, TangentFrame, clamp, getPlanetElevation, getRegionDef, getUpAt, latLonToDir, makeTangentFrame, placeOnSphere } from './planet';
 
 export interface WorldSite {
   id: string; name: string; regionId: RegionId; cityId: CityId;
@@ -27,7 +31,53 @@ interface NatureItem {
 }
 interface NatureChunk {
   group:THREE.Group; dir:THREE.Vector3; trees:NatureItem[]; rocks:NatureItem[];
+  planted?: boolean;
+  forest?: ForestPatch;
+  detailCanopy?: THREE.BufferGeometry;
+  distantCanopy?: THREE.BufferGeometry;
+  brush?: THREE.InstancedMesh;
   trunk?:THREE.InstancedMesh; crown?:THREE.InstancedMesh; stone?:THREE.InstancedMesh;
+}
+
+function parkCanopy(): THREE.BufferGeometry {
+  const lobes = [
+    [0, .29, .04, .74, .73, .75], [-.43, -.02, .12, .58, .54, .53],
+    [.42, -.02, -.06, .59, .54, .54], [.04, -.18, .39, .6, .47, .55],
+    [-.03, -.15, -.42, .59, .50, .54],
+  ].map(([x, y, z, sx, sy, sz]) => {
+    const lobe = new THREE.IcosahedronGeometry(1, 0);
+    const vertices = lobe.getAttribute('position');
+    const colors = new Float32Array(vertices.count * 3);
+    for (let index = 0; index < vertices.count; index++) {
+      const light = .82 + (.5 + vertices.getY(index) * .5) * .18 + y * .15;
+      colors.set([light, light, light * .94], index * 3);
+    }
+    lobe.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return lobe.scale(sx, sy, sz).translate(x, y, z);
+  });
+  const canopy = mergeGeometries(lobes)!;
+  for (const lobe of lobes) lobe.dispose();
+  return canopy;
+}
+
+function coniferCanopy(): THREE.BufferGeometry {
+  const boughs = [
+    [.83, .75, -.22], [.66, .91, .12], [.44, .93, .49],
+  ].map(([radius, height, y], tier) => {
+    const geometry = new THREE.ConeGeometry(radius, height, 9, 1).toNonIndexed();
+    const positions = geometry.getAttribute('position');
+    const green = new Float32Array(positions.count * 3);
+    for (let i = 0; i < positions.count; i++) {
+      const light = .68 + (.5 + positions.getY(i) / height) * .22 + .09 * tier;
+      green.set([light * .94, light, light * .92], i * 3);
+    }
+    geometry.setAttribute('color', new THREE.BufferAttribute(green, 3));
+    geometry.rotateY(tier * .16);
+    return geometry.translate(0, y, 0);
+  });
+  const canopy = mergeGeometries(boughs)!;
+  for (const bough of boughs) bough.dispose();
+  return canopy;
 }
 
 /** Seeded global scenery. Only nearby solid volumes enter the physics broadphase. */
@@ -59,9 +109,13 @@ export class WorldLife {
       threshold: Math.cos((region.isCity ? region.angularRadius * PLANET_RADIUS + 38 : 90) / PLANET_RADIUS),
     }));
     const siteDirections = this.sites.map(site => site.pos.clone().normalize());
+    const siteClearance = Math.cos(45 / PLANET_RADIUS);
+    const outsideBuiltAreas = (up: THREE.Vector3): boolean =>
+      !cityBuffers.some(buffer => up.dot(buffer.dir) > buffer.threshold) &&
+      !siteDirections.some(dir => dir.dot(up) > siteClearance);
+    const clearHighways = forestHighwayClearance();
     const excludesNature = (up: THREE.Vector3): boolean => (
-      cityBuffers.some(buffer => up.dot(buffer.dir) > buffer.threshold) ||
-      siteDirections.some(dir => dir.dot(up) > Math.cos(45 / PLANET_RADIUS)) ||
+      !outsideBuiltAreas(up) ||
       links.some(link => {
         if (Math.abs(up.dot(link.n)) > Math.sin(28 / PLANET_RADIUS)) return false;
         return up.angleTo(link.a) + up.angleTo(link.b) < link.span + .01;
@@ -74,6 +128,37 @@ export class WorldLife {
       this.chunks.push({group,dir,trees:[],rocks:[]});
     }
     const matrix=new THREE.Matrix4(),quat=new THREE.Quaternion(),scale=new THREE.Vector3();
+    const upright = new THREE.Vector3(0, 1, 0);
+    const yaw = new THREE.Quaternion();
+    const addItem = (id: string, kind: NatureItem['kind'], up: THREE.Vector3, elev: number, moisture: number,
+      chunkIndex: number, size = 1) => {
+      const chunk = this.chunks[chunkIndex];
+      const pos = up.clone().multiplyScalar(PLANET_RADIUS + elev - .08);
+      const height = (kind === 'tree' ? 6 + rng() * 7 : 1.2 + rng() * 3.2) * size;
+      const radius = (kind === 'tree' ? .2 + rng() * .16 : 1.2 + rng() * 2.1) * size;
+      quat.setFromUnitVectors(upright, up).multiply(yaw.setFromAxisAngle(upright, rng() * Math.PI * 2));
+      const relative = pos.clone().sub(chunk.group.position);
+      const bodyPos = relative.clone().addScaledVector(up, kind === 'tree' ? height * .31 : height * .45);
+      scale.set(kind === 'tree' ? radius * 1.18 : radius, kind === 'tree' ? height * .62 : height * .55,
+        kind === 'tree' ? radius * 1.18 : radius * .8);
+      matrix.compose(bodyPos, quat, scale);
+      const item: NatureItem = { id, kind, pos, up, height, radius, broken: false, chunk: chunkIndex,
+        index: kind === 'tree' ? chunk.trees.length : chunk.rocks.length, quat: quat.clone(), bodyMatrix: matrix.clone() };
+      if (kind === 'tree') {
+        const crownPos = relative.clone().addScaledVector(up, height * .72);
+        const canopyWidth = (2.3 + rng() * 1.8) * size;
+        const canopyDepth = (2.2 + rng() * 1.7) * size;
+        const taper = THREE.MathUtils.smoothstep(Math.abs(up.y) - moisture * .3, .28, .88);
+        scale.set(canopyWidth * (1.17 - taper * .48), height * (.29 + taper * .21),
+          canopyDepth * (1.12 - taper * .41));
+        item.crownMatrix = new THREE.Matrix4().compose(crownPos, quat, scale);
+      }
+      // Advance the legacy random stream before rejecting occupied actual verge geometry.
+      if (!clearHighways(up)) return;
+      if (kind === 'tree') chunk.trees.push(item);
+      else chunk.rocks.push(item);
+      this.items.push(item);
+    };
     const count=17000,golden=Math.PI*(3-Math.sqrt(5));
     for(let i=0;i<count;i++) {
       const y=1-2*(i+.5)/count,r=Math.sqrt(1-y*y),a=i*golden;
@@ -81,8 +166,11 @@ export class WorldLife {
       let elev=getPlanetElevation(up);
       if(elev<3||excludesNature(up))continue;
       const moisture=Math.sin(up.x*6+up.z*4)*Math.cos(up.y*5-up.z*3);
-      const kind:NatureItem['kind']=(Math.abs(up.y)>.84||moisture<-.4||rng()<.18)?'rock':'tree';
-      if(kind==='tree' && moisture<-.15 && rng()<.72)continue;
+      const legacyKind = getV52NatureKind(i);
+      const generatedKind = Math.abs(up.y) > .84 || moisture < -.4 || rng() < .18 ? 'rock' : 'tree';
+      const dryRejection = generatedKind === 'tree' && moisture < -.15 && rng() < .72;
+      if (dryRejection && !legacyKind) continue;
+      const kind = legacyKind ?? generatedKind;
       // Reject steep hills using finite differences on the authoritative height function.
       const tangent=new THREE.Vector3(0,1,0).cross(up);if(tangent.lengthSq()<.01)tangent.set(1,0,0);tangent.normalize();
       const sample=up.clone().multiplyScalar(PLANET_RADIUS).addScaledVector(tangent,4).normalize();
@@ -105,29 +193,61 @@ export class WorldLife {
       }
       const lat=Math.min(5,Math.floor(Math.acos(up.y)/Math.PI*6));
       const lon=Math.min(7,Math.floor(((Math.atan2(up.z,up.x)+Math.PI*2)%(Math.PI*2))/(Math.PI*2)*8));
-      const chunkIndex=lat*8+lon,chunk=this.chunks[chunkIndex];
-      const pos=up.clone().multiplyScalar(PLANET_RADIUS+elev-.08);
-      const height=kind==='tree'?6+rng()*7:1.2+rng()*3.2,radius=kind==='tree'?.2+rng()*.16:1.2+rng()*2.1;
-      quat.setFromUnitVectors(new THREE.Vector3(0,1,0),up).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0),rng()*Math.PI*2));
-      const relative=pos.clone().sub(chunk.group.position);
-      const bodyPos=relative.clone().addScaledVector(up,kind==='tree'?height*.31:height*.45);
-      scale.set(kind==='tree'?radius*1.18:radius,kind==='tree'?height*.62:height*.55,kind==='tree'?radius*1.18:radius*.8);
-      matrix.compose(bodyPos,quat,scale);
-      const item:NatureItem={id:`nature_${i}`,kind,pos,up,height,radius,broken:false,chunk:chunkIndex,
-        index:kind==='tree'?chunk.trees.length:chunk.rocks.length,quat:quat.clone(),bodyMatrix:matrix.clone()};
-      if(kind==='tree') {
-        const crownPos=relative.clone().addScaledVector(up,height*.72);
-        const canopyWidth = 2.3 + rng() * 1.8, canopyDepth = 2.2 + rng() * 1.7;
-        const taper = THREE.MathUtils.smoothstep(Math.abs(up.y) - moisture * .3, .28, .88);
-        scale.set(canopyWidth * (1.17 - taper * .48), height * (.29 + taper * .21),
-          canopyDepth * (1.12 - taper * .41));
-        item.crownMatrix=new THREE.Matrix4().compose(crownPos,quat,scale);chunk.trees.push(item);
-      }else chunk.rocks.push(item);
-      this.items.push(item);
+      addItem(`nature_${i}`, kind, up, elev, moisture, lat * 8 + lon);
     }
+
+    // Planted on both sides of the city approach, outside the lots and carriageways.
+    const central = getRegionDef('central');
+    const park = new THREE.Group();
+    park.name = 'Arboleda de acceso a Central';
+    park.position.copy(central.centerDir).multiplyScalar(PLANET_RADIUS);
+    scene.add(park);
+    const greenway = this.chunks.length;
+    this.chunks.push({ group: park, dir: central.centerDir, trees: [], rocks: [], planted: true });
+    const point = new THREE.Vector3();
+    for (const side of [-1, 1]) {
+      for (let row = 0; row < 10; row++) {
+        for (let lane = 0; lane < 4; lane++) {
+          const x = side * (45 + lane * 11 + (rng() - .5) * 7);
+          const z = -268 + row * 9 + (rng() - .5) * 6;
+          placeOnSphere(central.frame, x, 0, z, point);
+          const up = point.clone().normalize();
+          const elev = getPlanetElevation(up);
+          if (elev < SEA_LEVEL + .7 || links.some(link =>
+            Math.abs(up.dot(link.n)) < Math.sin(14 / PLANET_RADIUS) &&
+            up.angleTo(link.a) + up.angleTo(link.b) < link.span + .006)) continue;
+          addItem(`nature_park_${side}_${row}_${lane}`, 'tree', up, elev, .75, greenway, .67 + rng() * .26);
+        }
+      }
+    }
+
+    const stems = new GlobePointIndex();
+    for (const item of this.items) stems.add(point.copy(item.up).multiplyScalar(PLANET_RADIUS));
+    const forests = createForestCover(up => outsideBuiltAreas(up) && clearHighways(up), stems, getPlanetElevation);
+    for (const forest of forests) {
+      const group = new THREE.Group();
+      group.name = forest.name;
+      group.position.copy(forest.center).multiplyScalar(PLANET_RADIUS);
+      scene.add(group);
+      const index = this.chunks.length;
+      this.chunks.push({ group, dir: forest.center, trees: [], rocks: [], forest });
+      forest.trees.forEach(({ up, elevation, size, seedIndex }) =>
+        addItem(`nature_forest_${forest.id}_${seedIndex}`, 'tree', up, elevation, forestMoisture(up), index, size),
+      );
+    }
+
     const trunkGeo=new THREE.CylinderGeometry(.55,.85,1,5),crownGeo=new THREE.IcosahedronGeometry(1,0),rockGeo=new THREE.DodecahedronGeometry(1,0);
     const trunkMat=new THREE.MeshStandardMaterial({color:0x62513b,roughness:1});
     const leafMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:1});
+    const parkCrown = parkCanopy();
+    const conifers = coniferCanopy();
+    const brushGeo = new THREE.IcosahedronGeometry(1, 0);
+    const brushMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .97 });
+    const parkLeaves = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .89, vertexColors: true });
+    const forestLeaves = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .91, vertexColors: true });
+    const awayColors = new Float32Array(crownGeo.getAttribute('position').count * 3).fill(1);
+    const distantForestCrown = crownGeo.clone();
+    distantForestCrown.setAttribute('color', new THREE.BufferAttribute(awayColors, 3));
     const rockMat=new THREE.MeshStandardMaterial({color:0x929089,roughness:.96});
     const color=new THREE.Color();
     for(const chunk of this.chunks) {
@@ -136,11 +256,46 @@ export class WorldLife {
         const mesh=new THREE.InstancedMesh(geo,mat,entries.length);
         entries.forEach((item,i)=>{
           mesh.setMatrixAt(i,crown?item.crownMatrix!:item.bodyMatrix);
-          if(crown) {color.setHex(Math.sin(item.up.x*6+item.up.z*4)>.15?0x527749:0x778153);color.multiplyScalar(.85+rng()*.3);mesh.setColorAt(i,color);}
+          if(crown) {
+            const leafColor = chunk.forest
+              ? (chunk.forest.evergreen ? [0x305a45, 0x496f49, 0x57744a] : [0x3d6d48, 0x5b803d, 0x7c8a47])[i % 3]
+              : chunk.planted ? (i % 7 === 0 ? 0x9b8c49 : i % 3 === 0 ? 0x687d43 : 0x456e4c)
+              : Math.sin(item.up.x * 6 + item.up.z * 4) > .15 ? 0x527749 : 0x778153;
+            color.setHex(leafColor);
+            color.multiplyScalar(.85+rng()*.3);
+            mesh.setColorAt(i,color);
+          }
         });
         mesh.receiveShadow=true;mesh.computeBoundingSphere();chunk.group.add(mesh);return mesh;
       };
-      chunk.trunk=make(trunkGeo,trunkMat,chunk.trees);chunk.crown=make(crownGeo,leafMat,chunk.trees,true);chunk.stone=make(rockGeo,rockMat,chunk.rocks);
+      chunk.trunk=make(trunkGeo,trunkMat,chunk.trees);
+      const forest = chunk.forest;
+      if (forest) {
+        chunk.detailCanopy = forest.evergreen ? conifers : parkCrown;
+        chunk.distantCanopy = distantForestCrown;
+        chunk.crown = make(chunk.detailCanopy, forestLeaves, chunk.trees, true);
+        // Keep the instance bounds conservative when dropping the detailed canopy.
+        if (chunk.crown?.boundingSphere) chunk.crown.boundingSphere.radius += 3;
+        if (forest.shrubs.length) {
+          const brush = new THREE.InstancedMesh(brushGeo, brushMaterial, forest.shrubs.length);
+          brush.name = 'Sotobosque';
+          forest.shrubs.forEach(({ up, elevation, size }, i) => {
+            point.copy(up).multiplyScalar(PLANET_RADIUS + elevation + size * .31).sub(chunk.group.position);
+            quat.setFromUnitVectors(upright, up).multiply(yaw.setFromAxisAngle(upright, rng() * Math.PI * 2));
+            scale.set(size * 1.16, size * (.42 + .16 * rng()), size * .79);
+            brush.setMatrixAt(i, matrix.compose(point, quat, scale));
+            color.setHex(i % 5 === 0 ? 0x8f8d4d : i % 3 === 0 ? 0x486740 : 0x537348);
+            brush.setColorAt(i, color);
+          });
+          brush.receiveShadow = true;
+          brush.computeBoundingSphere();
+          chunk.group.add(brush);
+          chunk.brush = brush;
+        }
+      } else {
+        chunk.crown = make(chunk.planted ? parkCrown : crownGeo, chunk.planted ? parkLeaves : leafMat, chunk.trees, true);
+      }
+      chunk.stone=make(rockGeo,rockMat,chunk.rocks);
     }
     this.buildSites(scene);
   }
@@ -178,7 +333,13 @@ export class WorldLife {
     const viewAngle=Math.max(.45,Math.acos(clamp(PLANET_RADIUS/player.length(),0,1))+.32);
     for(const chunk of this.chunks){
       const dot=chunk.dir.dot(up);chunk.group.visible=dot>Math.cos(Math.min(Math.PI,viewAngle+.56));
-      const shadow=alt<90&&dot>Math.cos(.5);
+      const distanceSq = chunk.group.position.distanceToSquared(player);
+      const shadow = alt < 90 && (chunk.forest ? distanceSq < 290 ** 2 : dot > Math.cos(.5));
+      if (chunk.forest && chunk.crown && chunk.distantCanopy && chunk.detailCanopy) {
+        const detail = chunk.crown.geometry === chunk.detailCanopy;
+        chunk.crown.geometry = distanceSq < (detail ? 265 : 225) ** 2 ? chunk.detailCanopy : chunk.distantCanopy;
+        if (chunk.brush) chunk.brush.visible = distanceSq < 260 ** 2 && alt < 70;
+      }
       if(chunk.trunk)chunk.trunk.castShadow=shadow;if(chunk.crown)chunk.crown.castShadow=shadow;if(chunk.stone)chunk.stone.castShadow=shadow;
     }
     for(let i=0;i<this.sites.length;i++)this.siteVisuals[i].visible=this.sites[i].pos.distanceToSquared(player)<1200*1200;
@@ -207,14 +368,35 @@ export class WorldLife {
       const delta=ev.pos.clone().sub(item.pos),height=clamp(delta.dot(item.up),0,item.height*.65);
       delta.addScaledVector(item.up,-height);
       if(delta.length()>ev.radius+item.radius)continue;
-      item.broken=true;this.broken++;hits++;this.collision.removeBoxById(item.id);this.active.delete(item.id);
-      const chunk=this.chunks[item.chunk],body=item.kind==='tree'?chunk.trunk!:chunk.stone!;
-      body.setMatrixAt(item.index,this.zero);body.instanceMatrix.needsUpdate=true;
-      if(item.kind==='tree'){chunk.crown!.setMatrixAt(item.index,this.zero);chunk.crown!.instanceMatrix.needsUpdate=true;}
-      this.onBreak?.(item.pos,item.kind,ev.dir);
+      this.breakNature(item, ev.dir);
+      hits++;
     }
     return hits;
   }
+
+  public breakOnContact(id: string, force: number, direction: THREE.Vector3): boolean {
+    const item = this.active.get(id);
+    if (!item || item.broken || force < (item.kind === 'tree' ? 14 : 44)) return false;
+    this.breakNature(item, direction);
+    return true;
+  }
+
+  private breakNature(item: NatureItem, direction: THREE.Vector3): void {
+    item.broken = true;
+    this.broken++;
+    this.collision.removeBoxById(item.id);
+    this.active.delete(item.id);
+    const chunk = this.chunks[item.chunk];
+    const body = item.kind === 'tree' ? chunk.trunk! : chunk.stone!;
+    body.setMatrixAt(item.index, this.zero);
+    body.instanceMatrix.needsUpdate = true;
+    if (item.kind === 'tree') {
+      chunk.crown!.setMatrixAt(item.index, this.zero);
+      chunk.crown!.instanceMatrix.needsUpdate = true;
+    }
+    this.onBreak?.(item.pos, item.kind, direction);
+  }
+
   public restore(center?:THREE.Vector3):void {
     for(const item of this.items)if(item.broken&&(!center||item.pos.distanceToSquared(center)<330*330)){
       item.broken=false;const chunk=this.chunks[item.chunk],body=item.kind==='tree'?chunk.trunk!:chunk.stone!;
@@ -223,8 +405,34 @@ export class WorldLife {
     }
     this.broken=this.items.filter(i=>i.broken).length;this.timer=0;
   }
+  public getForestView(id = 'bruma') {
+    const forest = this.chunks.find(chunk => chunk.forest?.id === id);
+    if (!forest?.forest) return null;
+
+    const stand = forest.forest;
+    const center = stand.center;
+    const viewSide = id === 'bruma' ? latLonToDir(4, 22) : getRegionDef('central').centerDir;
+    const relative = viewSide.clone().addScaledVector(center, -viewSide.dot(center));
+    if (relative.lengthSq() < .001) relative.crossVectors(center, new THREE.Vector3(1, 0, 0));
+    relative.normalize();
+    const groundDir = center.clone().multiplyScalar(PLANET_RADIUS).addScaledVector(relative, 62).normalize();
+    const airDir = center.clone().multiplyScalar(PLANET_RADIUS).addScaledVector(relative, 93).normalize();
+    const target = center.clone().multiplyScalar(PLANET_RADIUS + getPlanetElevation(center) + 4);
+    return {
+      id, name: stand.name, target: target.toArray(),
+      ground: groundDir.clone().multiplyScalar(PLANET_RADIUS + getPlanetElevation(groundDir) + .55).toArray(),
+      air: airDir.clone().multiplyScalar(PLANET_RADIUS + getPlanetElevation(airDir) + 78).toArray(),
+    };
+  }
+
   public debug() {
     return {trees:this.items.filter(i=>i.kind==='tree').length,rocks:this.items.filter(i=>i.kind==='rock').length,
+      forests: this.chunks.flatMap(chunk => chunk.forest ? [{
+        id: chunk.forest.id, name: chunk.forest.name, direction: chunk.dir.toArray(),
+        trees: chunk.trees.length, shrubs: chunk.forest.shrubs.length,
+        livingTrees: chunk.trees.filter(tree => !tree.broken).length,
+        detailed: chunk.group.visible && chunk.crown?.geometry === chunk.detailCanopy,
+      }] : []),
       broken:this.broken,activeColliders:this.active.size,siteColliders:this.activeSites.size,
       visibleChunks:this.chunks.filter(c=>c.group.visible).length,
       sites:this.sites.map(s=>({id:s.id,name:s.name,kind:s.kind,region:s.regionId,pos:s.pos.toArray()}))};
@@ -239,5 +447,11 @@ export class WorldLife {
       if(item.kind==='tree'){chunk.crown!.setMatrixAt(item.index,this.zero);chunk.crown!.instanceMatrix.needsUpdate=true;}
     }
   }
-  public sample(kind:'tree'|'rock'='tree') {return this.items.find(i=>i.kind===kind&&!i.broken);}
+  public sample(kind:'tree'|'rock'='tree', forestId?: string) {
+    const source = forestId ? this.chunks.find(chunk => chunk.forest?.id === forestId)
+      : null;
+    if (forestId && !source) return undefined;
+    return (source ? (kind === 'tree' ? source.trees : source.rocks) : this.items)
+      .find(item => item.kind === kind && !item.broken);
+  }
 }

@@ -17,6 +17,7 @@ export interface CameraRigInput {
   heldColliderId?: string | null;
   speedNorm: number; // 0..1
   fovBoost: number;
+  flightAccelerationCue: number; // -1 al frenar, +1 al impulsar
   settings: GameSettings;
 }
 
@@ -32,6 +33,7 @@ export class CameraRig {
 
   private currentLookAt = new THREE.Vector3();
   private currentPos = new THREE.Vector3();
+  private readonly previousHeroPos = new THREE.Vector3();
   private initialized = false;
   private smoothDesiredDist = GAMEPLAY_CONFIG.camera.runDist;
   private smoothCollDist = GAMEPLAY_CONFIG.camera.runDist;
@@ -57,6 +59,7 @@ export class CameraRig {
   private readonly _desiredLead = new THREE.Vector3();
   private readonly _shakeOffset = new THREE.Vector3();
   private readonly _crossTmp = new THREE.Vector3();
+  private readonly _flightTransport = new THREE.Vector3();
 
   constructor(camera: THREE.PerspectiveCamera) {
     this.camera = camera;
@@ -85,11 +88,14 @@ export class CameraRig {
     this.lastDesiredDist = camCfg.runDist;
     this.isObstructed = false;
     this.smoothFov = camCfg.baseFovDeg;
+    this.camera.fov = this.smoothFov;
+    this.camera.updateProjectionMatrix();
     this.smoothRoll = 0;
     this.smoothLead.set(0, 0, 0);
     this.shakeIntensity = 0;
 
     this._pivot.copy(heroPos).addScaledVector(this.camUp, 1.58);
+    this.previousHeroPos.copy(heroPos);
     this.currentLookAt.copy(this._pivot);
     this.computeOffsetInto(this.smoothCollDist, this._offset);
     this.currentPos.copy(this._pivot).add(this._offset);
@@ -159,12 +165,14 @@ export class CameraRig {
       heldHalfHeight,
       speedNorm,
       fovBoost,
+      flightAccelerationCue,
       settings,
     } = input;
 
     // 0. Parallel-transport camera heading onto local spherical surface normal (zero polar singularity!)
     getUpAt(heroPos, this._newUp);
     parallelTransportForward(this.camUp, this._newUp, this.camForward);
+    parallelTransportForward(this.camUp, this._newUp, this.prevForwardSnap);
     this.camUp.copy(this._newUp);
     this.camRight.crossVectors(this.camForward, this.camUp).normalize();
     this.camForward.crossVectors(this.camUp, this.camRight).normalize();
@@ -181,6 +189,17 @@ export class CameraRig {
         this.pitch = THREE.MathUtils.lerp(this.pitch, Math.atan2(vertical, distance) - 0.08, 1 - Math.exp(-7 * dt));
       }
     }
+    const flightFraming = isFlying && !isAiming && !input.lockTarget;
+    const motionFraming = flightFraming && !settings.reduceCameraShake && settings.speedEffects;
+    const accelerationCue = motionFraming ? flightAccelerationCue : 0;
+    const bankStrength = THREE.MathUtils.smoothstep(speedNorm, 0.035, 0.33);
+
+    this._crossTmp.crossVectors(this.prevForwardSnap, this.camForward);
+    const turnAngle = Math.atan2(this._crossTmp.dot(this.camUp), this.prevForwardSnap.dot(this.camForward));
+    this.prevForwardSnap.copy(this.camForward);
+    this.smoothCamYawRate = THREE.MathUtils.lerp(this.smoothCamYawRate,
+      turnAngle / Math.max(0.004, dt), 1 - Math.exp(-10 * dt));
+
     // 1. Situational distance
     let targetDist: number;
     if (isAiming) {
@@ -190,6 +209,7 @@ export class CameraRig {
         flightZone === 'viaje'
           ? THREE.MathUtils.lerp(c.urbanFlightDist, c.travelFlightDist, speedNorm)
           : c.urbanFlightDist + speedNorm * 0.9;
+      targetDist += accelerationCue * (accelerationCue > 0 ? 0.9 : 0.65);
     } else if (isInCombat) {
       targetDist = c.combatDist;
     } else if (speedNorm < 0.25) {
@@ -210,7 +230,8 @@ export class CameraRig {
     const targetFov = isAiming
       ? c.aimFovDeg
       : settings.speedEffects
-        ? Math.min(c.maxFovDeg, c.baseFovDeg + (isFlying ? fovBoost : speedNorm * 5.0))
+        ? THREE.MathUtils.clamp(c.baseFovDeg + (isFlying ? fovBoost + accelerationCue * 1.8 : speedNorm * 5.0),
+          c.baseFovDeg, c.maxFovDeg)
         : c.baseFovDeg;
     const fovAlpha = 1 - Math.exp(-6.0 * dt);
     this.smoothFov = THREE.MathUtils.lerp(this.smoothFov, targetFov, fovAlpha);
@@ -224,9 +245,11 @@ export class CameraRig {
     this._camFrameUp.crossVectors(this.camRight, this._lookDir).normalize();
 
     const horizLatVel = heroVel.dot(this.camRight);
-    const velLeadLat = isFlying && !isAiming ? THREE.MathUtils.clamp(horizLatVel * 0.012, -0.75, 0.75) : 0;
+    const turnLead = motionFraming ? THREE.MathUtils.clamp(-this.smoothCamYawRate * 0.18, -0.35, 0.35) * bankStrength : 0;
+    const velLeadLat = flightFraming ? THREE.MathUtils.clamp(horizLatVel * 0.016, -0.85, 0.85) : 0;
+    const velLeadUp = flightFraming ? THREE.MathUtils.clamp(heroVel.dot(this.camUp) * 0.024, -0.65, 0.65) : 0;
     const shoulderOffset = isAiming ? c.aimShoulderX : isHoldingProp ? c.carryShoulderX : 0;
-    this._desiredLead.copy(this.camRight).multiplyScalar(shoulderOffset + velLeadLat);
+    this._desiredLead.copy(this.camRight).multiplyScalar(shoulderOffset + velLeadLat + turnLead).addScaledVector(this.camUp, velLeadUp);
     this.smoothLead.lerp(this._desiredLead, 1 - Math.exp(-7.2 * dt));
 
     // 4. Radial pivot & 5-ray bundle anti-clipping
@@ -268,12 +291,20 @@ export class CameraRig {
       this.currentLookAt.copy(this._lookTarget);
       this.initialized = true;
     } else {
+      // Keep a short chase lag during cruise without pulling the hero out of the frame.
+      if (flightFraming) {
+        const follow = 0.75 * THREE.MathUtils.smoothstep(speedNorm, 0.15, 0.85);
+        this._flightTransport.subVectors(heroPos, this.previousHeroPos).multiplyScalar(follow);
+        this.currentPos.add(this._flightTransport);
+        this.currentLookAt.add(this._flightTransport);
+      }
       const posRate = this.isObstructed ? 36 : isFlying ? 24 : 18;
       const posAlpha = 1 - Math.exp(-posRate * dt);
       const targetAlpha = 1 - Math.exp(-22 * dt);
       this.currentPos.lerp(this._safePos, posAlpha);
       this.currentLookAt.lerp(this._lookTarget, targetAlpha);
     }
+    this.previousHeroPos.copy(heroPos);
 
     // 5. Shake
     this.shakeTime += dt * 42;
@@ -298,20 +329,11 @@ export class CameraRig {
     this.camera.lookAt(this.currentLookAt);
 
     // 6. Horizon roll from local angular change around camUp
-    parallelTransportForward(this.camUp, this.camUp, this.prevForwardSnap);
-    this._crossTmp.crossVectors(this.prevForwardSnap, this.camForward);
-    const sinAng = this._crossTmp.dot(this.camUp);
-    this.prevForwardSnap.copy(this.camForward);
-    this.smoothCamYawRate = THREE.MathUtils.lerp(
-      this.smoothCamYawRate,
-      sinAng / Math.max(0.004, dt),
-      1 - Math.exp(-10 * dt)
-    );
-    const allowRoll = isFlying && !settings.reduceCameraShake && settings.speedEffects;
-    const targetRoll = allowRoll
-      ? THREE.MathUtils.clamp(-this.smoothCamYawRate * 0.014 * speedNorm, -0.028, 0.028)
+    const lateralBank = THREE.MathUtils.clamp(horizLatVel / 34, -1, 1) * 0.054;
+    const targetRoll = motionFraming
+      ? THREE.MathUtils.clamp((-this.smoothCamYawRate * 0.028 + lateralBank) * bankStrength, -0.073, 0.073)
       : 0;
-    this.smoothRoll = THREE.MathUtils.lerp(this.smoothRoll, targetRoll, 1 - Math.exp(-8 * dt));
+    this.smoothRoll = THREE.MathUtils.lerp(this.smoothRoll, targetRoll, 1 - Math.exp(-(motionFraming ? 7 : 17) * dt));
     if (Math.abs(this.smoothRoll) > 0.0004) {
       this.camera.rotateZ(this.smoothRoll);
     }
@@ -326,6 +348,7 @@ export class CameraRig {
       up: this.camUp.toArray(),
       forward: this.camForward.toArray(),
       fov: +this.camera.fov.toFixed(2),
+      bankDeg: +THREE.MathUtils.radToDeg(this.smoothRoll).toFixed(2),
       collDist: +this.lastCollDist.toFixed(3),
       desiredDist: +this.lastDesiredDist.toFixed(3),
       clippedWall: this.isObstructed,

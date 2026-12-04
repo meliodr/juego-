@@ -136,7 +136,20 @@ export type GrabbableKind = 'vehicle' | 'crate' | 'tree_log' | 'debris' | 'robot
 
 export type CarryContacts = readonly [THREE.Vector3, THREE.Vector3];
 
+export interface PropBreakage {
+  health: number;
+  resistance: number;
+  dustColor: number;
+  fragmentLabel: string;
+  makeFragment: (index: number, dimensions: [number, number, number]) => THREE.Group;
+}
+
 export interface SharedPhysicsProp {
+  parentPropId?: string;
+  collisionHalfExtents?: THREE.Vector3;
+  surface?: SurfaceType;
+  breakage?: PropBreakage;
+  broken?: boolean;
   carryContacts?: CarryContacts;
   id: string;
   label: string;

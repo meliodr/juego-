@@ -1,0 +1,74 @@
+{
+  "public/map-yard/Barrel_02.glb": {
+    "bytes": 458556,
+    "sha256": "963d574aa6c66306eed748f521ff7d15d2f97e1d086e29be4c292bdd0edc870c"
+  },
+  "public/map-yard/fk_barrel_steel.glb": {
+    "bytes": 500980,
+    "sha256": "0e48f5f8c39721c8fb94e68b5a1331a84e3cb8b0d1eb7ef2090959c18a80e7d6"
+  },
+  "public/map-yard/fk_box_closed.glb": {
+    "bytes": 559636,
+    "sha256": "682f0da175ad815c2ef6e50368e67517d853fefc7db453615c2476686a0ca445"
+  },
+  "public/map-yard/fk_item_box.glb": {
+    "bytes": 554488,
+    "sha256": "11fff6c04f09792addcefc5aaaa921cc2f4c58d951e200f0d0ecc5bdcb424393"
+  },
+  "public/map-yard/fk_pallet_wood.glb": {
+    "bytes": 336400,
+    "sha256": "452ee696e32a84afef098fd1f7ae06c3f7fa9a6b08e63b71a2c2a50a4568011a"
+  },
+  "public/map-yard/fk_traffic_barrier_2m.glb": {
+    "bytes": 512304,
+    "sha256": "d2f0863fe0318ea77578e57225c94d331e56281ea534647add477488b050b8c8"
+  },
+  "public/map-yard/gs_cone_traffic.glb": {
+    "bytes": 19692,
+    "sha256": "fc49a2ab0ddedc40a47f1317195959cfb4cee8cda7804f33ef007e7e9b5b8723"
+  },
+  "public/map-yard/gs_jerry_can.glb": {
+    "bytes": 71280,
+    "sha256": "bc133a33004be75dde85c202c204b0c05a214b0776569549b3a8de903ac686eb"
+  },
+  "public/map-yard/gs_prod_oil_5l_a.glb": {
+    "bytes": 189992,
+    "sha256": "476bd6bc1797ebf42b71bb2a6948e5dc2373eae453be1d8d4b963f54d201ecb0"
+  },
+  "public/map-yard/gs_tire.glb": {
+    "bytes": 351136,
+    "sha256": "d413367f049983995a71c3d06168b2d423c629f1fe728f7cbf4f5fca091140f7"
+  },
+  "public/map-yard/IB_Traffic_Bus.glb": {
+    "bytes": 112488,
+    "sha256": "b663f59944b41855ed08cb6f102cea04e8ad344225c5fdf4fe81b06216992dad"
+  },
+  "public/map-yard/IB_Traffic_Compact.glb": {
+    "bytes": 92064,
+    "sha256": "21aec720e6e04adc378e0589b667bf5df974294c7da2b9260cc603bce2a2ac9d"
+  },
+  "public/map-yard/IB_Traffic_Sedan.glb": {
+    "bytes": 95984,
+    "sha256": "f7fb6de501086bf220b97cc48ff36129549a028648f3a3e78a26ce7f4b7c6eed"
+  },
+  "public/map-yard/IB_Traffic_SUV.glb": {
+    "bytes": 113256,
+    "sha256": "683fe5c5978acb6009786f23672f641b6a6ad069df4f2540b110a076b50ffe95"
+  },
+  "public/map-yard/IB_Traffic_Truck.glb": {
+    "bytes": 114096,
+    "sha256": "5ea0e4b8089997dafc38a8ab21db8d790fd50432e5d5cce09fa0dfa136aa63b6"
+  },
+  "public/map-yard/IB_Traffic_Van.glb": {
+    "bytes": 92132,
+    "sha256": "bcc108f48fae26970a96181fa71f278cfa7cb60709de6395aecb1d6b0a639259"
+  },
+  "public/assets/generator/model.glb": {
+    "bytes": 5713808,
+    "sha256": "949f811abc64d2526ccd201441e1684ae1bf26d2cbe592ab6711aae201094a5b"
+  },
+  "public/map-yard/urban-industrial.glb": {
+    "bytes": 11906804,
+    "sha256": "492125cc9657c7bc2b5097c5799e44427746122c9d8ca9be4ac974ed704a3e29"
+  }
+}

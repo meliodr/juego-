@@ -6,23 +6,30 @@ import {
   HudSnapshot,
   MapMarker,
   QualityPreset,
+  RegionId,
 } from '../types';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { KEYBIND_LABELS, KeybindAction, KeybindManager } from '../config/keybinds';
-import { CITIES, PLANET_RADIUS, getPlanetElevation, latLonToDir } from '../world/planet';
-import { drawFullWorldMap, drawMinimap, mapCanvasClickToLatLon } from './mapOverlay';
+import { CITIES, PLANET_RADIUS, PLANET_REGIONS, dirToLatLon, getPlanetElevation, getRegionDef, latLonToDir, placeOnSphere } from '../world/planet';
+import { getCityDistrict } from '../world/cityDistricts';
+import type { WorldSite } from '../world/worldLife';
+import { CITY_MAP_TYPES, drawFullWorldMap, drawMinimap, mapCanvasClickToLatLon } from './mapOverlay';
 
 export interface UiActions {
   onPlay: () => void;
+  onStartInFlight: () => void;
   onEnterTestArena: () => void;
+  onVisitWorkshop: (area: 'yard' | 'district') => void;
   onResume: () => void;
   onSelectHero: (id: HeroId) => void;
-  onSaveGame: () => void;
+  onSaveGame: () => boolean;
   onLoadGame: () => void;
   onRestoreZone: () => void;
   onRestoreWorld: () => void;
   onOpenMap: () => void;
   onCloseMap: () => void;
+  onTravelToCity: (id: RegionId) => void;
+  onTravelToLandmark: (id: string) => void;
   onSetCustomMarker: (marker: MapMarker | null) => void;
   onStartActivityFromMap: (id: string) => void;
   onAbandonActivity: () => void;
@@ -117,7 +124,9 @@ export class GameUI {
     fxCanvas: HTMLCanvasElement,
     settings: GameSettings,
     keybinds: KeybindManager,
-    actions: UiActions
+    actions: UiActions,
+    private readonly freeRoam = false,
+    private readonly landmarks: readonly WorldSite[] = []
   ) {
     this.root = root;
     this.fxCanvas = fxCanvas;
@@ -125,6 +134,7 @@ export class GameUI {
     this.settings = { ...settings };
     this.keybinds = keybinds;
     this.actions = actions;
+    this.root.classList.toggle('free-roam', freeRoam);
 
     this.buildHudDom();
     this.modalHost = document.createElement('div');
@@ -315,7 +325,7 @@ export class GameUI {
     }
 
     if (snap.screen === 'map' && this.fullMapCanvas) {
-      drawFullWorldMap(this.fullMapCanvas, snap);
+      drawFullWorldMap(this.fullMapCanvas, snap, this.landmarks);
     }
 
     this.drawScreenFx(snap, elapsed);
@@ -327,10 +337,15 @@ export class GameUI {
       : `Confianza: ${Math.round(snap.trust.score)}%`;
 
     this.elArenaStrip.style.display = snap.inTestArena ? 'block' : 'none';
-    this.elClockPill.textContent = `${snap.worldClockText} · ${snap.dayPhaseLabel} (${snap.latDeg.toFixed(1)}°, ${snap.lonDeg.toFixed(1)}°)`;
+    this.elClockPill.textContent = this.freeRoam
+      ? snap.worldClockText
+      : `${snap.worldClockText} · ${snap.dayPhaseLabel} (${snap.latDeg.toFixed(1)}°, ${snap.lonDeg.toFixed(1)}°)`;
     this.elFps.textContent = `${Math.round(snap.fps)} FPS`;
     this.elInputMode.textContent = snap.gamepadConnected ? 'Mando activo' : 'Teclado/Ratón';
-    this.elTopControlsHint.textContent = `[${this.keybinds.formatCode(this.keybinds.bindings.toggleMap)}] Mapa · [F3] Diag · [${this.keybinds.formatCode(this.keybinds.bindings.restoreZone)}] Restaurar · [Esc] Pausa`;
+    const mapKey = this.keybinds.formatCode(this.keybinds.bindings.toggleMap);
+    this.elTopControlsHint.textContent = this.freeRoam
+      ? `[${mapKey}] Atlas · [Esc] Pausa`
+      : `[${mapKey}] Mapa · [F3] Diag · [${this.keybinds.formatCode(this.keybinds.bindings.restoreZone)}] Restaurar · [Esc] Pausa`;
 
     if (snap.diagnostics) {
       const d = snap.diagnostics;
@@ -515,13 +530,13 @@ export class GameUI {
       ctx.save();
       ctx.lineCap = 'round';
       for (let i = 0; i < lineCount; i++) {
-        const seed = i * 2.39996 + Math.floor(elapsed * 22) * 0.17;
+        const seed = i * 2.39996 + elapsed * 0.058;
         const angle = seed % (Math.PI * 2);
         const pulse = (elapsed * 6.5 + i * 0.37) % 1;
         const r0 = innerR + pulse * (outerR - innerR) * 0.55;
         const r1 = Math.min(outerR + 20, r0 + 38 + speedFactor * 115);
         const col = snap.heroId === 'H02' ? '110, 245, 195' : '232, 242, 252';
-        ctx.strokeStyle = `rgba(${col}, ${(0.08 + speedFactor * 0.24) * (1 - pulse * 0.5)})`;
+        ctx.strokeStyle = `rgba(${col}, ${(0.05 + speedFactor * 0.18) * Math.sin(pulse * Math.PI)})`;
         ctx.lineWidth = 1.1 + speedFactor * 1.4;
         ctx.beginPath();
         ctx.moveTo(cx + Math.cos(angle) * r0, cy + Math.sin(angle) * r0);
@@ -532,6 +547,43 @@ export class GameUI {
     }
   }
 
+  private addDestination(container: Element, options: {
+    id: string; name: string; detail: string; color: string; point: THREE.Vector3;
+    title?: string; markerLabel?: string; travel?: () => void;
+  }): void {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'map-destination';
+    button.dataset.city = options.id;
+    if (options.title) button.title = options.title;
+    button.style.setProperty('--city-ink', options.color);
+    const title = document.createElement('strong');
+    title.textContent = options.name;
+    const detail = document.createElement('small');
+    detail.textContent = options.detail;
+    button.append(title, detail);
+    button.addEventListener('click', () => {
+      const { x, y, z } = options.point;
+      const { latDeg, lonDeg } = dirToLatLon(options.point.clone().normalize());
+      this.actions.onSetCustomMarker({ x, y, z, latDeg, lonDeg, label: options.markerLabel ?? options.name });
+    });
+    if (!options.travel) {
+      container.appendChild(button);
+      return;
+    }
+    const row = document.createElement('div');
+    row.className = 'map-destination-row';
+    const travel = document.createElement('button');
+    travel.type = 'button';
+    travel.className = 'btn map-travel';
+    travel.dataset.travel = options.id;
+    travel.setAttribute('aria-label', `Viajar a ${options.name}`);
+    travel.textContent = 'Viajar';
+    travel.addEventListener('click', options.travel);
+    row.append(button, travel);
+    container.appendChild(row);
+  }
+
   private renderModal(snap: HudSnapshot): void {
     this.modalHost.innerHTML = '';
     this.fullMapCanvas = null;
@@ -539,33 +591,56 @@ export class GameUI {
 
     const backdrop = document.createElement('div');
     backdrop.className = 'menu-backdrop interactive';
+    if (this.freeRoam && snap.screen === 'menu' && this.subView === 'main') {
+      backdrop.classList.add('flight-opening');
+    }
 
     if (snap.screen === 'map') {
       const card = document.createElement('div');
       card.className = 'map-card';
       card.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <div>
-            <div class="brand-eyebrow">Planeta esférico continuo · 7 ciudades + Zona de Pruebas</div>
-            <div class="brand-title" style="font-size:19px">Central · Forja Sur · Cumbre Alta · Puerto Delta · Vértice Norte · Bazar del Alba · Estación Meridiana</div>
-          </div>
-          <div style="display:flex;gap:8px">
-            <button class="btn" id="btn-clear-marker" style="padding:8px 12px">Quitar marcador</button>
-            <button class="btn btn-primary" id="btn-close-map" style="padding:8px 14px">Cerrar [M]</button>
+        <div class="map-header">
+          <h2>Atlas del planeta</h2>
+          <div class="map-controls">
+            <button class="btn" id="btn-clear-marker">Quitar marcador</button>
+            <button class="btn btn-primary" id="btn-close-map">Cerrar [M]</button>
           </div>
         </div>
         <div class="map-body">
-          <canvas id="world-map-canvas" width="760" height="520"></canvas>
-          <div class="map-sidebar">
-            <div style="font-size:12px;color:var(--text-dim);margin-bottom:4px">
-              Clic en el mapa para marcar destino. Pulsa una actividad para iniciarla:
+          <div class="map-plot">
+            <canvas id="world-map-canvas" width="960" height="560" aria-label="Atlas con relieve, carreteras y destinos"></canvas>
+            <div class="map-legend" aria-label="Leyenda del mapa">
+              <span><i class="map-key map-key-road"></i>Carretera</span>
+              <span><i class="map-key map-key-bridge"></i>Puente</span>
+              <span><i class="map-key map-key-landmark"></i>Lugar de interés</span>
+              ${this.freeRoam ? '' : '<span><i class="map-key map-key-activity"></i>Actividad</span>'}
+              <span><i class="map-key map-key-player"></i>Tu posición</span>
+              <span><i class="map-key map-key-marker"></i>Destino</span>
             </div>
-            <div id="map-act-list"></div>
+          </div>
+          <div class="map-sidebar">
+            <div class="map-view-buttons" role="group" aria-label="Información del atlas">
+              <button class="btn" id="btn-map-destinations" aria-controls="map-destinations" aria-pressed="true">Ciudades y regiones</button>
+              <button class="btn" id="btn-map-landmarks" aria-controls="map-landmarks" aria-pressed="false">Lugares de interés</button>
+              ${this.freeRoam ? '' : '<button class="btn" id="btn-map-activities" aria-controls="map-activities" aria-pressed="false">Actividades</button>'}
+            </div>
+            <div id="map-destinations" class="map-panel">
+              <p class="map-help">Marca un destino para volar hasta él o usa Viajar.</p>
+              <div id="map-destination-list"></div>
+            </div>
+            <div id="map-landmarks" class="map-panel" hidden>
+              <p class="map-help">Marca un lugar en el atlas o viaja hasta él.</p>
+              <div id="map-landmark-list"></div>
+            </div>
+            <div id="map-activities" class="map-panel" hidden>
+              <p class="map-help">Selecciona una actividad para iniciarla.</p>
+              <div id="map-act-list"></div>
+            </div>
           </div>
         </div>
       `;
       this.fullMapCanvas = card.querySelector('#world-map-canvas')!;
-      drawFullWorldMap(this.fullMapCanvas, snap);
+      drawFullWorldMap(this.fullMapCanvas, snap, this.landmarks);
 
       this.fullMapCanvas.addEventListener('click', (e) => {
         if (!this.fullMapCanvas) return;
@@ -586,6 +661,50 @@ export class GameUI {
       card.querySelector('#btn-clear-marker')!.addEventListener('click', () => this.actions.onSetCustomMarker(null));
       card.querySelector('#btn-close-map')!.addEventListener('click', () => this.actions.onCloseMap());
 
+      const tabs = Array.from(card.querySelectorAll<HTMLButtonElement>('.map-view-buttons button'));
+      const panels = tabs.map(tab => card.querySelector<HTMLElement>(`#${tab.getAttribute('aria-controls')}`)!);
+      tabs.forEach((tab, selected) => {
+        tab.addEventListener('click', () => {
+          tabs.forEach((item, index) => {
+            item.setAttribute('aria-pressed', String(index === selected));
+            panels[index].hidden = index !== selected;
+          });
+        });
+      });
+
+      const destinationList = card.querySelector('#map-destination-list')!;
+      for (const region of PLANET_REGIONS) {
+        const city = CITIES.find(city => city.id === region.cityId)!;
+        const district = getCityDistrict(region.id);
+        const detail = region.isCity
+          ? CITY_MAP_TYPES[city.id] + (district ? ' · ' + district.name : '')
+          : region.id.startsWith('paso_polar') ? 'Región polar' : 'Paraje';
+        const [x, z] = district?.focus ?? [0, 0];
+        const point = new THREE.Vector3();
+        placeOnSphere(region.frame, x, 2, z, point);
+        this.addDestination(destinationList, {
+          id: region.id,
+          name: region.name,
+          detail,
+          color: city.color,
+          point,
+          markerLabel: district ? region.name + ' · ' + district.name : region.name,
+          title: region.isCity ? city.subtitle : undefined,
+          travel: () => this.actions.onTravelToCity(region.id),
+        });
+      }
+
+      const landmarkList = card.querySelector('#map-landmark-list')!;
+      for (const landmark of this.landmarks) {
+        this.addDestination(landmarkList, {
+          id: landmark.id,
+          name: landmark.name,
+          detail: getRegionDef(landmark.regionId).name,
+          color: '#edc687',
+          point: landmark.pos.clone().addScaledVector(landmark.frame.up, 2),
+          travel: () => this.actions.onTravelToLandmark(landmark.id),
+        });
+      }
       const listEl = card.querySelector('#map-act-list')!;
       for (const act of snap.activities) {
         const city = CITIES.find((c) => c.id === act.cityId)?.name ?? act.cityId;
@@ -616,22 +735,23 @@ export class GameUI {
 
     if (this.subView === 'main') {
       card.innerHTML = `
-        <div class="brand-eyebrow">Sandbox de mecánicas y físicas · Mundo abierto</div>
         <div class="brand-title">IMPACT: BEYOND</div>
         <div class="brand-subtitle">${
           isPaused
             ? `Pausa — Estás en ${snap.currentCityName}`
-            : 'Planeta esférico continuo · 7 ciudades ficticias, habitantes y tráfico'
+            : 'Versión 0.1.0'
         }</div>
         <div class="menu-buttons">
           <button class="btn btn-primary" id="btn-play">
-            <span>${isPaused ? 'Reanudar partida' : 'Iniciar partida'}</span>
-            <span>${isPaused ? '[Esc]' : 'Entrar a Central →'}</span>
+            <span>${isPaused ? 'Reanudar partida' : this.freeRoam ? 'Sobrevolar Central' : 'Iniciar partida'}</span>
+            <span>${isPaused ? '[Esc]' : '→'}</span>
           </button>
+          ${!isPaused && !this.freeRoam ? '<button class="btn" id="btn-start-flight"><span>Sobrevolar Central</span></button>' : ''}
           <button class="btn" id="btn-test-arena">
             <span>Ir a Zona de Pruebas</span>
             <span style="color:#c4b5fd">Masas, muros y enemigos</span>
           </button>
+          ${isPaused ? '' : '<button class="btn" id="btn-workshop-yard"><span>Patio de Carga</span></button><button class="btn" id="btn-workshop-district"><span>Manzana de Talleres</span></button>'}
           ${isPaused ? '<button class="btn" id="btn-open-map"><span>Mapa planetario y marcadores</span><span class="kbd">M</span></button>' : ''}
           ${isPaused && snap.activeActivity ? '<button class="btn" id="btn-abandon-act"><span>Abandonar actividad actual</span><span class="kbd">N</span></button>' : ''}
           ${isPaused ? '<button class="btn" id="btn-save"><span>Guardar partida</span><span>Posición y daños</span></button>' : ''}
@@ -650,15 +770,17 @@ export class GameUI {
       card.querySelector('#btn-play')!.addEventListener('click', () =>
         isPaused ? this.actions.onResume() : this.actions.onPlay()
       );
+      card.querySelector('#btn-start-flight')?.addEventListener('click', () => this.actions.onStartInFlight());
       card.querySelector('#btn-test-arena')!.addEventListener('click', () => this.actions.onEnterTestArena());
+      card.querySelector('#btn-workshop-yard')?.addEventListener('click', () => this.actions.onVisitWorkshop('yard'));
+      card.querySelector('#btn-workshop-district')?.addEventListener('click', () => this.actions.onVisitWorkshop('district'));
       card.querySelector('#btn-open-map')?.addEventListener('click', () => this.actions.onOpenMap());
       card.querySelector('#btn-abandon-act')?.addEventListener('click', () => {
         this.actions.onAbandonActivity();
         this.actions.onResume();
       });
       card.querySelector('#btn-save')?.addEventListener('click', () => {
-        this.actions.onSaveGame();
-        this.renderModal({ ...snap, hasSaveData: true });
+        if (this.actions.onSaveGame()) this.renderModal({ ...snap, hasSaveData: true });
       });
       card.querySelector('#btn-load')?.addEventListener('click', () => this.actions.onLoadGame());
       card.querySelector('#btn-char')!.addEventListener('click', () => {

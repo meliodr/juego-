@@ -19,6 +19,7 @@ import { ActivityManager, PUERTO_ALERT_ID } from './gameplay/activities';
 import { CameraRig } from './gameplay/cameraRig';
 import { EnemySystem } from './gameplay/enemies';
 import { GamepadReader } from './gameplay/gamepad';
+import { KineticImpact } from './gameplay/kineticImpact';
 import { NpcSystem } from './gameplay/npcSystem';
 import { hasSavedGame, readSaveGame, writeSaveGame } from './gameplay/persistence';
 import { PlayerController } from './gameplay/playerController';
@@ -30,6 +31,7 @@ import { BahiaPilot } from './world/bahiaPilot';
 import { attachPuertoArt, type PuertoArtReport } from './world/puertoArt';
 import { WorldLife } from './world/worldLife';
 import { RegionManager } from './world/regionManager';
+import { StreetLighting } from './world/streetLighting';
 import {
   CITIES,
   PLANET_RADIUS,
@@ -38,6 +40,7 @@ import {
   WorldClock,
   dirToLatLon,
   getCentralStartWorldPos,
+  getLocalSolarHours,
   getCoastalFactorAtPos,
   getNearestCityAtPos,
   getPlanetElevation,
@@ -75,6 +78,8 @@ function saveSettings(s: GameSettings): void {
 }
 
 class ImpactBeyondSandbox {
+  private readonly launchParams = new URLSearchParams(location.search);
+  private readonly freeRoam = this.launchParams.get('libre') === '1';
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -93,6 +98,8 @@ class ImpactBeyondSandbox {
   private readonly worldRefs: WorldRefs;
   private readonly bahiaPilot: BahiaPilot;
   private readonly worldLife: WorldLife;
+  private readonly streetLighting: StreetLighting;
+  private readonly kineticImpact: KineticImpact;
   private readonly puertoArt: PuertoArtReport;
   private readonly hero: HeroCharacter;
   private readonly cameraRig: CameraRig;
@@ -147,14 +154,22 @@ class ImpactBeyondSandbox {
     this.vfx = new VfxManager(this.scene);
 
     this.destructibles = new DestructibleSystem(this.scene, this.collision, this.vfx, {
-      onBreak: (_item, pos) => {
-        this.sound.playPanelBreak();
+      onBreak: (item, pos) => {
+        if (item.mesh.userData.glassCladding === true) this.sound.playPanelBreak('glass');
+        else if (item.materialKey === 'heavy_steel') this.sound.playPanelBreak('metal');
+        else if (item.materialKey === 'light_wood') this.sound.playPanelBreak('wood');
+        else this.sound.playPanelBreak();
         this.npcs.notifyThreat(pos, 30);
       },
       onBuildingCollapse: (b) => {
         this.cameraRig.addShake(0.85, this.settings);
         this.activities.showToast('¡Colapso estructural por pérdida de soporte!');
         this.npcs.notifyThreat(b.center, 46);
+      },
+      onCityStructureCollapse: (building) => {
+        this.cameraRig.addShake(0.9, this.settings);
+        this.activities.showToast(`${building.label} · Colapso estructural`, 5);
+        this.npcs.notifyThreat(building.base, 58);
       },
       onPlayerCollateral: (_cityId, attackId, amount) => {
         if (this.settings.creativeMode || this.penalizedAttacks.has(attackId)) return;
@@ -166,7 +181,7 @@ class ImpactBeyondSandbox {
     this.regions = new RegionManager(this.scene, this.collision, this.destructibles);
 
     this.vehicles = new VehicleSystem(this.scene, this.collision, this.vfx, this.destructibles, (pos, _dir, speed, veh) => {
-      if (speed > 6.5) this.sound.playHardCollision();
+      if (speed > 6.5) this.sound.playHardCollision('metal');
       if (speed > 10.5) this.npcs.notifyThreat(pos, 26);
       if (veh.wasThrown && veh.cityId !== 'zona_pruebas' && !this.settings.creativeMode && speed > 14) {
         this.trust.score = Math.max(0, this.trust.score - 2);
@@ -208,13 +223,21 @@ class ImpactBeyondSandbox {
     );
 
     this.worldLife=new WorldLife(this.scene,this.collision);
+    this.streetLighting = new StreetLighting(this.regions.getRegion('central'), this.destructibles,
+      this.worldRefs.centralAvenueMaterials);
     this.destructibles.onExternalImpact=event=>this.worldLife.applyImpact(event);
     this.worldLife.onBreak=(pos,kind,dir)=>{this.vfx.emitDustBurst(pos.clone().addScaledVector(getUpAt(pos),2),kind==='tree'?12:18,kind==='tree'?0x657f4c:0x9b9686);this.destructibles.spawnNatureFragment(getNearestCityAtPos(pos).id,pos.clone().addScaledVector(getUpAt(pos),1.2),dir,kind==='tree');this.sound.playTreeFall();};
+    this.kineticImpact = new KineticImpact(this.collision, this.destructibles, this.worldLife);
+    this.kineticImpact.onFlightPropHit = pos => {
+      this.vfx.emitDustBurst(pos, 9, 0xc4ad8e);
+      this.sound.playHardCollision();
+    };
     this.bahiaPilot = new BahiaPilot(this.regions);
     this.puertoArt = attachPuertoArt(this.regions, this.destructibles);
+    this.destructibles.batchShellPanels();
     this.hero = new HeroCharacter('H01');
     this.scene.add(this.hero.root);
-    const heroMode = new URLSearchParams(location.search).get('hero');
+    const heroMode = this.launchParams.get('hero') ?? 'rig';
     if (heroMode === 'rig') void this.hero.enableRiggedH01();
 
     this.cameraRig = new CameraRig(this.camera);
@@ -234,7 +257,8 @@ class ImpactBeyondSandbox {
           this.trust.score = Math.min(100, this.trust.score + deltaTrust);
         }
       },
-      this.worldLife.sites
+      this.worldLife.sites,
+      !this.freeRoam
     );
 
     const projectileHit = (from: THREE.Vector3, to: THREE.Vector3, vel: THREE.Vector3, radius: number, attackId: string, mass: number, colliderId: string) =>
@@ -256,11 +280,14 @@ class ImpactBeyondSandbox {
       this.keybinds,
       {
         onHighSpeedCollision: () => this.cameraRig.addShake(0.65, this.settings),
-        onImpactLanding: (pos, surf) => {
-          this.cameraRig.addShake(0.95, this.settings);
-          this.sound.playImpactSlam(surf === 'water');
-          this.npcs.notifyThreat(pos, 24);
+        onKineticFlightContact: (contact, velocity) => this.kineticImpact.hitFlightContact(contact, velocity),
+        onHardLanding: (pos, _surface, speed) => {
+          if (this.kineticImpact.land(pos, speed) === 0) return;
+          this.sound.playHardCollision();
+          this.cameraRig.addShake(0.22, this.settings);
+          this.npcs.notifyThreat(pos, 12);
         },
+        onImpactLanding: (pos, _surface, speed) => this.kineticImpact.land(pos, speed, false),
       }
     );
 
@@ -279,7 +306,9 @@ class ImpactBeyondSandbox {
       this.keybinds,
       {
         onPlay: () => this.startSandbox(),
+        onStartInFlight: () => this.startSandbox(true),
         onEnterTestArena: () => this.enterTestArena(),
+        onVisitWorkshop: (area) => this.visitWorkshop(area),
         onResume: () => this.setScreen('playing'),
         onSelectHero: (id: HeroId) => {
           this.hero.setHero(id);
@@ -291,6 +320,8 @@ class ImpactBeyondSandbox {
         onRestoreWorld: () => this.restoreAllWorld(),
         onOpenMap: () => this.setScreen('map'),
         onCloseMap: () => this.setScreen('playing'),
+        onTravelToCity: (region) => this.travelToCity(region),
+        onTravelToLandmark: (id) => this.travelToLandmark(id),
         onSetCustomMarker: (marker: MapMarker | null) => {
           this.customMarker = marker;
           if (marker) {
@@ -298,30 +329,43 @@ class ImpactBeyondSandbox {
           }
         },
         onStartActivityFromMap: (id: string) => {
+          if (this.freeRoam) return;
           this.activities.startActivity(id);
           this.setScreen('playing');
         },
         onAbandonActivity: () => this.activities.abandonActive(true),
         onReturnToMenu: () => this.setScreen('menu'),
         onSettingsChange: (next: GameSettings) => this.applySettings(next),
-      }
+      },
+      this.freeRoam,
+      this.worldLife.sites
     );
 
     // Spawn at Central avenue on the spherical planet and preload surrounding region
-    this.player.spawnAt(getCentralStartWorldPos(), Math.PI, false);
+    if (this.freeRoam) this.stageOpeningFlight();
+    else this.player.spawnAt(getCentralStartWorldPos(), Math.PI, false);
     this.preparePlayerRegion();
     this.applySettings(this.settings);
     this.setupInputs();
     this.exposeQaHooks();
     this.bahiaPilot.ready.then(() => {
-      if (new URLSearchParams(location.search).has('bahia')) {
+      const params = this.launchParams;
+      const districtEntry = params.get('v51') ?? params.get('v50');
+      const volumeEntry = params.get('v53');
+      const workshopEntry = params.get('prueba');
+      if (workshopEntry === 'patio' || workshopEntry === 'talleres') {
+        this.visitWorkshop(workshopEntry === 'patio' ? 'yard' : 'district');
+      } else if (volumeEntry !== null) this.visitVolumeRoute(volumeEntry);
+      else if (districtEntry === 'puerto') this.visitPuertoAlert();
+      else if (districtEntry !== null) {
+        this.visitCityDistrict(districtEntry === 'forja' ? 'forja_sur' : districtEntry === 'alba' ? 'bazar_alba' : 'central');
+      } else if (params.has('bahia')) {
         if (!this.visitBahiaPilot()) this.visitPuertoAlert();
-      }
-      else if (new URLSearchParams(location.search).has('v49')) this.visitPuertoAlert();
-      else if(new URLSearchParams(location.search).has('v48')) {
+      } else if (params.has('v49')) this.visitPuertoAlert();
+      else if (params.has('v48')) {
         const site=this.worldLife.sites[0];this.worldClock.setTimeHours(18);this.startSandbox();const pos=new THREE.Vector3(0,.25,20).applyQuaternion(site.frame.quat).add(site.pos);
         this.player.spawnAt(pos,new THREE.Vector3(0,0,-1).applyQuaternion(site.frame.quat),false,false);this.regions.updateStreaming(pos,this.player.velocity);this.worldLife.update(1,pos,this.player.velocity);
-        this.activities.showToast(`${site.name} · [Enter] Atender señal`,5);
+        this.activities.showToast(this.freeRoam ? site.name : `${site.name} · [Enter] Atender señal`,5);
       }
     });
 
@@ -335,6 +379,100 @@ class ImpactBeyondSandbox {
   private preparePlayerRegion(): void {
     this.regions.updateStreaming(this.player.position, this.player.velocity);
     this.worldLife.update(0, this.player.position, this.player.velocity, true);
+    this.worldRefs.workshopYard.update(this.player.position);
+  }
+
+  private stageOpeningFlight(): void {
+    const { frame } = getRegionDef('central');
+    const pos = new THREE.Vector3();
+    placeOnSphere(frame, 16, 94, -338, pos);
+    this.player.spawnAt(pos, frame.forward, true);
+    const hours = this.worldClock.timeHours;
+    this.worldClock.setTimeHours(hours + 17.65 - getLocalSolarHours(hours, pos));
+  }
+
+  private travelToCity(region: RegionId): void {
+    const { frame, name } = getRegionDef(region);
+    const district = this.worldRefs.cityDistricts.find(city => city.regionId === region);
+    const [x, z] = district?.focus ?? [0, 0];
+    const altitude = district ? Math.max(72, ...district.landmarks.map(landmark => landmark.height + 17)) : 96;
+    const pos = new THREE.Vector3();
+    placeOnSphere(frame, x, altitude, z, pos);
+    this.arriveInFlight(pos, frame.forward, name);
+  }
+
+  private travelToLandmark(id: string): void {
+    const landmark = this.worldLife.sites.find(site => site.id === id);
+    if (!landmark) return;
+    const pos = new THREE.Vector3();
+    placeOnSphere(landmark.frame, 0, 42, -36, pos);
+    this.arriveInFlight(pos, landmark.pos.clone().sub(pos), landmark.name);
+  }
+
+  private arriveInFlight(position: THREE.Vector3, heading: THREE.Vector3, name: string): void {
+    this.player.spawnAt(position, heading, true);
+    this.customMarker = null;
+    this.preparePlayerRegion();
+    this.setScreen('playing');
+    this.activities.showToast(name);
+  }
+
+  private visitVolumeRoute(route: string): void {
+    let start: THREE.Vector3;
+    let target: THREE.Vector3;
+    let label: string;
+    let flying = true;
+    let pitch = 0.12;
+    if (route === 'costa') {
+      const { frame } = getRegionDef('puerto_delta');
+      start = new THREE.Vector3();
+      target = new THREE.Vector3();
+      placeOnSphere(frame, 62, 9, -105, start);
+      placeOnSphere(frame, 61, 0, -28, target);
+      pitch = -0.48;
+      label = 'Costa de Puerto Delta';
+    } else if (route === 'bosque' || route === 'bosque-aire') {
+      const forest = this.worldLife.getForestView('bruma');
+      if (!forest) return;
+      flying = route === 'bosque-aire';
+      start = new THREE.Vector3(...(flying ? forest.air : forest.ground));
+      target = new THREE.Vector3(...forest.target);
+      pitch = flying ? -0.26 : -0.04;
+      label = forest.name;
+    } else {
+      const ground = route === 'ladera';
+      start = latLonToDir(ground ? 16 : 15.5, -45);
+      target = latLonToDir(25, -45).multiplyScalar(PLANET_RADIUS + 164);
+      start.multiplyScalar(PLANET_RADIUS + getPlanetElevation(start) + (ground ? 0.55 : 54));
+      flying = !ground;
+      label = 'Sierra del Viento';
+    }
+    this.startSandbox();
+    const time = this.worldClock.timeHours;
+    this.worldClock.setTimeHours(time + 15 - getLocalSolarHours(time, start));
+    this.player.spawnAt(start, target.sub(start), flying, false);
+    this.cameraRig.pitch = pitch;
+    this.preparePlayerRegion();
+    this.activities.showToast(label);
+  }
+
+  private visitCityDistrict(regionId: RegionId): void {
+    const district = this.worldRefs.cityDistricts.find(city => city.regionId === regionId);
+    if (!district) return;
+    const frame = getRegionDef(regionId).frame;
+    const [x, z] = district.focus;
+    const start = new THREE.Vector3();
+    const subject = new THREE.Vector3();
+    const landmark = district.landmarks[0];
+    placeOnSphere(frame, x, 0.48, z, start);
+    placeOnSphere(frame, regionId === 'central' ? x : landmark.x, 0, landmark.z, subject);
+    this.startSandbox();
+    const time = this.worldClock.timeHours;
+    this.worldClock.setTimeHours(time + 14 - getLocalSolarHours(time, start));
+    this.player.spawnAt(start, subject.sub(start).normalize(), false, false);
+    this.cameraRig.pitch = regionId === 'central' ? 0.18 : 0.01;
+    this.preparePlayerRegion();
+    this.activities.showToast(district.name);
   }
 
   private visitPuertoAlert(): void {
@@ -345,11 +483,11 @@ class ImpactBeyondSandbox {
     this.worldClock.setTimeHours(10.5);
     this.player.spawnAt(start, frame.forward, false, false);
     this.preparePlayerRegion();
-    this.activities.showToast('Puerto Delta · Explora el paseo o atiende la alerta');
+    this.activities.showToast(this.freeRoam ? 'Puerto Delta' : 'Puerto Delta · Explora el paseo o atiende la alerta');
   }
 
   private acceptNearbyActivity(): boolean {
-    if (this.player.heldItem) return false;
+    if (this.freeRoam || this.player.heldItem) return false;
     const nearest = this.activities.getNearestAvailable(this.player.position, 22);
     return nearest ? this.activities.startActivity(nearest.id) : false;
   }
@@ -381,6 +519,7 @@ class ImpactBeyondSandbox {
 
   private setScreen(next: 'menu' | 'playing' | 'paused' | 'map'): void {
     this.screen = next;
+    this.sound.setScorePlaying(next === 'playing');
     if (next !== 'playing') {
       this.player.clearInputs();
       if (document.pointerLockElement === this.renderer.domElement) {
@@ -390,12 +529,17 @@ class ImpactBeyondSandbox {
     this.hud.update(this.buildHudSnapshot(), this.elapsed);
   }
 
-  public startSandbox(): void {
+  public startSandbox(startInFlight = this.freeRoam): void {
     this.sound.unlock();
     if (this.screen === 'menu') {
-      this.player.spawnAt(getCentralStartWorldPos(), Math.PI, false);
+      if (startInFlight) this.stageOpeningFlight();
+      else this.player.spawnAt(getCentralStartWorldPos(), Math.PI, false);
       this.preparePlayerRegion();
-      this.activities.showToast('Mundo libre · Explora, combate o atiende alertas');
+      const mapKey = this.keybinds.formatCode(this.keybinds.bindings.toggleMap);
+      const boostKey = this.keybinds.formatCode(this.keybinds.bindings.sprintBoost);
+      this.activities.showToast(startInFlight
+        ? `[${boostKey}] Impulso · [${mapKey}] Atlas`
+        : 'Mundo libre · Explora, combate o atiende alertas');
     }
     this.setScreen('playing');
   }
@@ -408,6 +552,16 @@ class ImpactBeyondSandbox {
     this.preparePlayerRegion();
     this.setScreen('playing');
     this.activities.showToast('Zona de Pruebas: [1-5] generar entidades · [F5] reiniciar zona');
+  }
+
+  private visitWorkshop(area: 'yard' | 'district'): void {
+    this.sound.unlock();
+    this.activities.abandonActive(false);
+    const entry = this.worldRefs.workshopYard.getEntry(area);
+    this.player.spawnAt(entry.position, entry.forward, false, false);
+    this.preparePlayerRegion();
+    this.setScreen('playing');
+    this.activities.showToast(entry.name);
   }
 
   public saveGame(): boolean {
@@ -432,14 +586,18 @@ class ImpactBeyondSandbox {
       npcStates: this.npcs.getSerializableStates(),
     };
     const ok = writeSaveGame(data);
-    this.hasSave = ok;
-    if (ok) this.activities.showToast('Partida planetaria guardada (V3)');
+    if (ok) this.hasSave = true;
+    this.activities.showToast(ok ? 'Partida guardada' : 'El navegador no pudo guardar la partida');
     return ok;
   }
 
   public loadSavedGame(): boolean {
     const data = readSaveGame();
-    if (!data) return false;
+    if (!data) {
+      this.hasSave = false;
+      this.hud.update(this.buildHudSnapshot(), this.elapsed);
+      return false;
+    }
 
     this.worldClock.setTimeHours(data.worldTimeHours);
     this.hero.setHero(data.heroId);
@@ -449,6 +607,10 @@ class ImpactBeyondSandbox {
     this.applySettings({ ...this.settings, creativeMode: data.creativeMode });
 
     const savedPos = new THREE.Vector3(data.position[0], data.position[1], data.position[2]);
+    // Older saves may lie below a raised part of the shared terrain.
+    const savedUp = getUpAt(savedPos);
+    const floorRadius = PLANET_RADIUS + Math.max(SEA_LEVEL, getPlanetElevation(savedUp));
+    if (savedPos.length() < floorRadius - 0.05) savedPos.copy(savedUp).multiplyScalar(floorRadius + 0.12);
     const savedFwd = new THREE.Vector3(data.heroForward[0], data.heroForward[1], data.heroForward[2]);
     this.player.spawnAt(savedPos, savedFwd, data.isFlying, false);
     this.preparePlayerRegion();
@@ -484,7 +646,6 @@ class ImpactBeyondSandbox {
     this.destructibles.restoreAll();
     this.vehicles.restoreAll();
     this.enemies.clearCityOrAll();
-    this.activities.resetCompletedFlags();
     this.trust = { score: 70, rescuesCompleted: 0, combatsWon: 0 };
     this.penalizedAttacks.clear();
     this.player.spawnAt(getCentralStartWorldPos(), Math.PI, false);
@@ -549,6 +710,7 @@ class ImpactBeyondSandbox {
         return;
       }
       if (this.screen !== 'playing') return;
+      if (navigator.userActivation?.isActive) this.sound.unlock();
       if (e.code === this.keybinds.bindings.cycleTarget) e.preventDefault();
 
       if (e.code === this.keybinds.bindings.restoreZone) {
@@ -623,10 +785,10 @@ class ImpactBeyondSandbox {
     const { latDeg, lonDeg } = dirToLatLon(dir);
     const city = getNearestCityAtPos(this.player.position);
     const nearEnemy = this.player.lockedTarget ?? this.enemies.findNearestTarget(this.player.position, 90);
-    const summaries = this.activities.getSummaries();
+    const summaries = this.freeRoam ? [] : this.activities.getSummaries();
     const activeSummary = summaries.find((a) => a.id === this.activities.activeId) ?? null;
-    const nearDef = this.activities.getNearestAvailable(this.player.position, 22);
-    const actTarget = this.activities.getActiveTargetInfo();
+    const nearDef = this.freeRoam ? null : this.activities.getNearestAvailable(this.player.position, 22);
+    const actTarget = this.freeRoam ? null : this.activities.getActiveTargetInfo();
 
     let waypointScreen: HudSnapshot['waypointScreen'] = null;
     const wpWorld =
@@ -816,6 +978,7 @@ class ImpactBeyondSandbox {
     this.regions.updateStreaming(this.player.position, this.player.velocity);
 
     this.worldLife.update(fixedDt,this.player.position,this.player.velocity);
+    this.worldRefs.workshopYard.update(this.player.position);
 
     // 2. Player locomotion, grab/throw, flight, collisions
     this.player.stepFixed(fixedDt, this.settings, gp);
@@ -861,22 +1024,15 @@ class ImpactBeyondSandbox {
     // 7. Activities & missions
     this.activities.update(fixedDt, this.elapsed, this.player.position, this.player.getHeldCivilian());
 
-    // 8. Global spherical sunlight, atmosphere, ocean & cloud density
-    this.cloudDensity = this.environment.update(
-      fixedDt,
-      this.elapsed,
-      this.player.position,
-      this.camera.position,
-      this.worldClock
-    );
-
     this.sound.updateAmbience(
       fixedDt,
       this.elapsed,
       this.player.velocity.length(),
       this.player.getAltitudeAboveGround(),
       getCoastalFactorAtPos(this.player.position),
-      this.player.isBraking
+      this.player.isBraking,
+      this.player.isFlying,
+      this.player.isBoosting
     );
 
     this.vfx.update(fixedDt);
@@ -920,10 +1076,14 @@ class ImpactBeyondSandbox {
 
       const alpha = this.simAccum / FIXED_DT;
       this.player.updatePresentation(renderDt, alpha, this.elapsed, this.settings);
-    } else {
-      // Gentle cloud rotation even in menu
-      this.environment.update(renderDt * 0.2, this.elapsed + renderDt, this.player.position, this.camera.position, this.worldClock);
     }
+
+    // Follow the interpolated camera after it has been placed for this render.
+    const visualDt = this.screen === 'playing' ? renderDt : renderDt * 0.2;
+    this.cloudDensity = this.environment.update(
+      visualDt, this.elapsed, this.player.position, this.camera.position, this.worldClock,
+    );
+    this.streetLighting.update(this.environment.sunDir);
 
     this.hudThrottle += renderDt;
     if (this.hudThrottle >= 0.04) {
@@ -937,6 +1097,9 @@ class ImpactBeyondSandbox {
 
   private exposeQaHooks(): void {
     (window as unknown as Record<string, unknown>).__IMPACT_DEMO__ = {
+      getStreetLightingForQa: () => this.streetLighting.getState(),
+      getShellPanelForQa: (id: string) => this.destructibles.getShellPanelForQa(id),
+      getScoreState: () => this.sound.getScoreState(),
       getState: () => {
         const dir = getUpAt(this.player.position);
         const { latDeg, lonDeg } = dirToLatLon(dir);
@@ -1012,6 +1175,9 @@ class ImpactBeyondSandbox {
       getCombatTargets: () => this.enemies.enemies.map(e=>({id:e.id,kind:e.kind,hp:e.hp,alive:e.alive,pos:e.position.toArray(),velocity:e.velocity.toArray(),state:e.state,thrown:e.wasThrown,isHeld:e.isHeld,throwAttackId:e.throwAttackId})),
       getBuildingSections: () => Array.from(this.destructibles.items.values()).filter(i=>i.id.includes('_shell_')).map(i=>({id:i.id,pos:i.position.toArray(),broken:i.broken,hp:i.hp,half:i.halfExtents.toArray()})),
       getTacticalMap: () => { const s=this.buildHudSnapshot();return {roads:s.mapRoads.length,buildings:s.mapBuildings.length,range:s.mapRangeM,angle:s.mapHeroAngle}; },
+      getLightingForQa: () => this.environment.getLightingSnapshot(),
+      getForestViewForQa: (id?: string) => this.worldLife.getForestView(id),
+      getTerrainElevationForQa: (lat: number, lon: number) => getPlanetElevation(latLonToDir(lat, lon)),
       getRenderInfo: () => ({calls:this.renderer.info.render.calls,triangles:this.renderer.info.render.triangles,geometries:this.renderer.info.memory.geometries}),
       spawnArenaEnemy: (kind: 'robot_heavy'|'rival_flyer'|'support_unit') => this.worldRefs.spawnArenaPreset(kind),
       pressActionForQa: (action: keyof typeof this.keybinds.bindings, down:boolean) => down ? this.player.onKeyDown(this.keybinds.bindings[action], this.settings) : this.player.onKeyUp(this.keybinds.bindings[action]),
@@ -1041,6 +1207,32 @@ class ImpactBeyondSandbox {
         p.velocity.copy(out).multiplyScalar(-95);p.mass=3;p.wasThrown=true;p.throwAttackId=`qa_prop_building_${Date.now()}`;p.asleep=false;
         return it.id;
       },
+      getCityDistrictsForQa: () => this.worldRefs.cityDistricts,
+      getCityDestructionForQa: () => this.destructibles.getCityDestructionSnapshot(),
+      poseCityMemberForQa: (id: string, distance = 2.8, side = 1) => {
+        const item = this.destructibles.items.get(id);
+        if (!item?.cityStructureId || !Number.isFinite(distance) || !Number.isFinite(side)) return false;
+        const facing = new THREE.Vector3(0, 0, side < 0 ? -1 : 1).applyQuaternion(item.baseQuat);
+        const point = item.position.clone().addScaledVector(facing, THREE.MathUtils.clamp(distance, 0.8, 12));
+        const up = getUpAt(point);
+        point.setLength(PLANET_RADIUS + Math.max(SEA_LEVEL, getPlanetElevation(up)) + 1.25);
+        this.regions.updateStreaming(point, new THREE.Vector3());
+        const support = this.collision.getSupportBelow(point, up, 0.24, 0.5);
+        point.setLength(support.radius + 0.07);
+        this.player.spawnAt(point, facing.negate(), false);
+        this.preparePlayerRegion();
+        return true;
+      },
+      flyAboveLandmarkForQa: (id: string) => {
+        const landmark = this.worldRefs.cityDistricts.flatMap(district => district.landmarks).find(item => item.id === id);
+        if (!landmark) return false;
+        const roof = new THREE.Vector3(...landmark.roof);
+        const up = getUpAt(roof);
+        const position = roof.clone().addScaledVector(up, 4);
+        this.player.spawnAt(position, this.player.heroForward, true, false);
+        this.preparePlayerRegion();
+        return true;
+      },
       setCameraPitchForQa: (pitch:number) => {this.cameraRig.pitch=THREE.MathUtils.clamp(pitch,-1.22,1.12);},
       setBahiaVisibleForQa: (visible:boolean) => {this.bahiaPilot.root.visible=visible;},
       prepareEnemyGrabForQa: (id:string) => {
@@ -1058,6 +1250,15 @@ class ImpactBeyondSandbox {
       setHeldHpForQa: (hp:number) => {const item=this.player.heldItem;if(item&&(item.kind==='prop'||item.kind==='vehicle'))item.ref.hp=hp;},
       interceptShieldForQa: (damage:number) => this.player.handleShieldIntercept(this.player.position,damage),
       getWorldLifeForQa: () => this.worldLife.debug(),
+      getMapYardState: () => this.worldRefs.workshopYard.snapshot(this.player.position, this.renderer.info.render),
+      getMapDistrictState: () => this.worldRefs.workshopYard.districtSnapshot(this.player.position, this.renderer.info.render),
+      poseMapYardForQa: (id: string, yawDeg = 0, distance = 1.35, area: 'yard' | 'district' = 'yard') => {
+        const pose = this.worldRefs.workshopYard.poseForQa(id, yawDeg, distance, area);
+        if (!pose) return false;
+        this.player.spawnAt(pose.position, pose.forward, false, false);
+        this.preparePlayerRegion();
+        return true;
+      },
       visitWorldSiteForQa: (id:string) => {
         const site=this.worldLife.sites.find(s=>s.id===id);if(!site)return false;
         this.startSandbox();const pos=new THREE.Vector3(0,.25,15).applyQuaternion(site.frame.quat).add(site.pos);
