@@ -25,7 +25,7 @@ await test('Target lock, camera follows, laser damages enemy',async()=>{
 });
 await test('Laser overheats and cools',async()=>{const d=await page.evaluate(()=>{const q=window.__IMPACT_DEMO__;q.pressActionForQa('laser',true);q.stepDeterministicForQa(300);const hot=q.getState();q.pressActionForQa('laser',false);q.stepDeterministicForQa(180);return{hot,cool:q.getState()};});assert(d.hot.laserOverheated);assert(!d.cool.laserOverheated);return {hot:d.hot.laserHeat,cool:d.cool.laserHeat};});
 await test('Car stays anchored during fast flight',async()=>{
- const d=await page.evaluate(()=>{const q=window.__IMPACT_DEMO__;const car=q.getVehicleList().find(v=>v.cityId==='zona_pruebas');if(!car)throw Error('No arena car');const lifted=q.liftTrafficCarById(car.id);q.pressActionForQa('toggleFlight',true);q.pressActionForQa('toggleFlight',false);q.pressActionForQa('jumpAscend',true);q.stepDeterministicForQa(90);q.pressActionForQa('jumpAscend',false);q.pressActionForQa('speedUp',true);q.pressActionForQa('speedUp',false);q.pressActionForQa('moveForward',true);q.pressActionForQa('sprintBoost',true);let maxDistance=0;for(let i=0;i<90;i++){q.stepDeterministicForQa(1);const s=q.getState();if(s.heldPos)maxDistance=Math.max(maxDistance,Math.hypot(...s.heldPos.map((x,j)=>x-s.pos[j])));}const s=q.getState();q.pressActionForQa('moveForward',false);q.pressActionForQa('sprintBoost',false);q.releaseHeldForQa(false);return{lifted,maxDistance,speed:s.speedActual,held:s.heldLabel};});
+ const d=await page.evaluate(()=>{const q=window.__IMPACT_DEMO__;const car=q.getVehicleList().find(v=>v.id==='arena_sedan');if(!car)throw Error('No arena car');const lifted=q.liftTrafficCarById(car.id);if(q.getHeldPhysicsForQa()?.id!==car.id)throw Error('Target sedan was not lifted');q.pressActionForQa('toggleFlight',true);q.pressActionForQa('toggleFlight',false);q.pressActionForQa('jumpAscend',true);q.stepDeterministicForQa(90);q.pressActionForQa('jumpAscend',false);q.pressActionForQa('speedUp',true);q.pressActionForQa('speedUp',false);q.pressActionForQa('moveForward',true);q.pressActionForQa('sprintBoost',true);let maxDistance=0;for(let i=0;i<90;i++){q.stepDeterministicForQa(1);const s=q.getState();if(s.heldPos)maxDistance=Math.max(maxDistance,Math.hypot(...s.heldPos.map((x,j)=>x-s.pos[j])));}const s=q.getState();q.pressActionForQa('moveForward',false);q.pressActionForQa('sprintBoost',false);q.releaseHeldForQa(false);return{lifted,maxDistance,speed:s.speedActual,held:s.heldLabel};});
  assert(d.held);assert(d.maxDistance<6,`Carry distance ${d.maxDistance}`);return d;
 });
 await test('Fast flight breaches real building shell and preserves hole',async()=>{
@@ -33,7 +33,24 @@ await test('Fast flight breaches real building shell and preserves hole',async()
  assert(d.section.broken,'Entry section intact');assert(d.persists);const dot=d.end.reduce((s,x,i)=>s+(x-d.setup.pos[i])*d.setup.normal[i],0);assert(dot< -1,`Did not cross facade: ${dot}`);return{...d,dot};
 });
 await test('Civilian blocks walking and receives contact impulse',async()=>{
- const d=await page.evaluate(()=>{const q=window.__IMPACT_DEMO__;q.enterTestArena();q.toggleMap(true);q.teleportToRegion('zona_pruebas',0,0.35,30);const id=q.spawnCivilianForQa(2.5);q.stepDeterministicForQa(2);const before=q.getNpcPhysics().find(n=>n.id===id);q.pressActionForQa('moveForward',true);q.stepDeterministicForQa(18);q.pressActionForQa('moveForward',false);const after=q.getNpcPhysics().find(n=>n.id===id);return{before,after,hero:q.getState()};});
+ const d = await page.evaluate(() => {
+   const q = window.__IMPACT_DEMO__;
+   q.enterTestArena();
+   q.toggleMap(true);
+   q.teleportToRegion('zona_pruebas', 0, 0.35, 30);
+   const id = q.spawnCivilianForQa(2.5);
+   q.stepDeterministicForQa(2);
+   const findCivilian = () => q.getNpcPhysics().find(n => n.id === id);
+   const before = findCivilian();
+   q.pressActionForQa('moveForward', true);
+   for (let step = 0; step < 45; step++) {
+     q.stepDeterministicForQa(1);
+     const { pos } = findCivilian();
+     if (Math.hypot(...pos.map((v, i) => v - before.pos[i])) > 0.11) break;
+   }
+   q.pressActionForQa('moveForward', false);
+   return { before, after: findCivilian(), hero: q.getState() };
+ });
  assert(d.before.hasCollider);assert(d.after.hasCollider);assert(Math.hypot(...d.after.pos.map((x,i)=>x-d.before.pos[i]))>0.1,'Civilian did not react');return d;
 });
 await test('Punch hits a nearby enemy',async()=>{

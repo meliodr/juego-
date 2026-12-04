@@ -7,6 +7,7 @@ import { CollisionWorld } from './collision';
 import type { DestructibleSystem } from './destructibles';
 import { PLANET_RADIUS, getPlanetElevation, placeOnSphere } from './planet';
 import type { RegionManager } from './regionManager';
+import type { BuildingInteriors } from './buildingInteriors';
 
 type DistrictRegion = 'central' | 'forja_sur' | 'bazar_alba' | 'puerto_delta';
 type Tier = readonly [width: number, depth: number, height: number, eastOffset?: number];
@@ -148,7 +149,7 @@ function terrainLimits(lot: Lot, width: number, depth: number): [number, number]
   return [low, high];
 }
 
-export function buildCityDistricts(regions: RegionManager, destructibles: DestructibleSystem): CityDistrictReport[] {
+export function buildCityDistricts(regions: RegionManager, destructibles: DestructibleSystem, interiors?: BuildingInteriors): CityDistrictReport[] {
   const materials = getProceduralTextures();
   const concrete = new THREE.MeshStandardMaterial({ color: 0xc4c4c1, map: materials.concreteWarm,
     bumpMap: materials.concreteBump, bumpScale: .04, roughness: .91 });
@@ -165,9 +166,34 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
   const plaster = [shade(0xd9bd90), shade(0x95b0aa), shade(0xc68467), shade(0xe7d4b3)];
   const pottery = shade(0x984f41);
   const awning = [shade(0xa7483a), shade(0xcd994e), shade(0x456f68)];
-  const facades = [makeFacade('#536975', '#88b4c7', '#344854', 0),
-    makeFacade('#688281', '#9cbeb2', '#36554f', 5), makeFacade('#8b7e66', '#b7c5bf', '#524e44', 2)];
+  const facades = [makeFacade('#536975', '#85b5cd', '#344854', 0),
+    makeFacade('#9b7860', '#d3af90', '#594b42', 5), makeFacade('#a29e8d', '#a9c5bd', '#555c56', 2)];
+  // The +Z face of each instanced curtain bay faces its room. Preserve its frames
+  // while opening the clear area onto the actual city outside.
+  for (const facade of facades) {
+    const finish = facade.onBeforeCompile.bind(facade);
+    facade.onBeforeCompile = (shader, renderer) => {
+      finish(shader, renderer);
+      shader.vertexShader = 'varying float vInsideGlass;\n' + shader.vertexShader;
+      shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+        vInsideGlass = 0.;
+        #ifdef USE_INSTANCING
+          vInsideGlass = step(.9, normal.z);
+        #endif`);
+      shader.fragmentShader = 'varying float vInsideGlass;\n' + shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+        vec2 roomPane = fract(vMapUv * vec2(8.,6.));
+        if (vInsideGlass > .5 && roomPane.x > .12 && roomPane.x < .89 && abs(roomPane.x - .51) > .035 &&
+            roomPane.y > .19 && roomPane.y < .79) discard;`);
+    };
+  }
   const signs = makeSigns();
+  const lobbyGlass = new THREE.MeshStandardMaterial({ color: 0x7c9da7, metalness: .28, roughness: .22,
+    transparent: true, opacity: .17, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true });
+  lobbyGlass.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <alphamap_fragment>',
+      '#include <alphamap_fragment>\ndiffuseColor.a = mix(diffuseColor.a,.98,smoothstep(45.,77.,length(vViewPosition)));');
+  };
 
   function build(regionId: DistrictRegion): CityDistrictReport {
     const region = regions.getRegion(regionId);
@@ -268,6 +294,20 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
       part(lot, null, x, y + .012, z, 1.8, .014, .18, roofPaint, { structure });
     }
 
+    function crownBeam(lot: Lot, structure: Structure, name: string, a: THREE.Vector3, b: THREE.Vector3,
+      width: number, depth: number, material: THREE.Material): void {
+      const span = b.clone().sub(a), length = span.length();
+      const pivot = a.clone().lerp(b,.5);
+      const axis = new THREE.Quaternion().setFromUnitVectors(UP,span.normalize());
+      const beam = new THREE.BoxGeometry(width,length,depth).applyQuaternion(axis).translate(pivot.x,pivot.y,pivot.z);
+      enqueue(structure.batches,material,beam);
+      const id = `v50_${regionId}_${structure.id}_${name}`;
+      structure.colliders.push(CollisionWorld.makeOrientedBox({id,
+        center:localToWorld(lot,pivot.x,pivot.y,pivot.z), quat:lot.rotation.clone().multiply(axis),
+        hx:width/2,hy:length/2,hz:depth/2,surface:'metal',tag:'building',isSolid:true,isClimbableRoof:true}));
+      report.colliders.push(id);
+    }
+
     function pave(id: string, x: number, z: number, length: number, width: number): void {
       const count = Math.ceil(length / 5);
       const step = length / count;
@@ -324,6 +364,57 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
       return item;
     }
 
+    // The slab is the walkable structure. The curtain wall has no solid body behind it.
+    function towerTier(lot: Lot, structure: Structure, id: string, face: THREE.Material,
+      x: number, base: number, width: number, height: number, depth: number, cladding: number, tier: number): string {
+      const rows = Math.ceil(height / 10);
+      const pitch = height / rows;
+      const slab = .34;
+      const skin = .22;
+      const trim = cladding === 2 ? concrete : cladding === 1 ? ochre : steel;
+      // Flush trim is attached to the real slabs and piers, leaving the glass bay open when breached.
+      const overhang = cladding === 1 ? .39 : .13;
+      const pierWidth = cladding === 2 ? 1.08 : .76;
+      let roofId = '';
+      for (const dx of [-1, 1]) for (const dz of [-1, 1]) {
+        part(lot, `${id}_pier_${dx}_${dz}`, x + dx * (width / 2 - 1.25), base,
+          dz * (depth / 2 - 1.25), pierWidth, height - slab, pierWidth, trim, { structure });
+      }
+      for (let row = 0; row < rows; row++) {
+        const windows = [];
+        const bottom = base + row * pitch;
+        const slabId = row === rows - 1 ? id : `${id}_slab_${row}`;
+        roofId = part(lot, slabId, x, bottom + pitch - slab, 0, width + overhang * 2,
+          slab, depth + overhang * 2, trim, { structure });
+        for (const side of ['front', 'back', 'left', 'right'] as const) {
+          const alongX = side === 'front' || side === 'back';
+          const sign = side === 'front' || side === 'left' ? -1 : 1;
+          const span = alongX ? width : depth - 2 * skin;
+          const columns = Math.ceil(span / 12);
+          const bay = span / columns;
+          const yaw = alongX ? (sign < 0 ? 0 : Math.PI) : -sign * Math.PI / 2;
+          const quaternion = lot.rotation.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP, yaw));
+          for (let col = 0; col < columns; col++) {
+            const offset = (col + .5) * bay - span / 2;
+            const localX = x + (alongX ? offset : sign * (width - skin) / 2);
+            const localZ = alongX ? sign * (depth - skin) / 2 : offset;
+            const member = destructibles.addCityMember({
+              id: `${structure.id}_${id}_${side}_${row}_${col}`,
+              regionId, cityId: region.def.cityId, structureId: structure.id, role: 'cladding',
+              center: localToWorld(lot, localX, bottom + (pitch - slab) / 2, localZ), quaternion,
+              size: [bay, pitch - slab, skin], material: face, health: 32, resistance: 8, curtainWall: true,
+            });
+            structure.memberIds.push(member.id);
+            report.colliders.push(member.colliderId);
+            windows.push(member);
+          }
+        }
+        interiors?.add(`interior_${id}_${row}`, regionId, structure.group, 'office',
+          x, bottom, width, depth, pitch - slab, cladding + tier + row, windows);
+      }
+      return roofId;
+    }
+
     function podium(lot: Lot, structure: Structure, width: number, depth: number, top: number,
       front: Entrance[], rear: Entrance, industrial: boolean, faceMaterial: THREE.Material,
       finish?: THREE.Material): string | undefined {
@@ -347,6 +438,26 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
         report.colliders.push(item.colliderId);
         if (breach) {
           breachCollider = item.colliderId;
+          if (regionId === 'central') {
+            const rails: THREE.BufferGeometry[] = [];
+            const rail = (x: number, y: number, w: number, h: number, z = 0, d = .13) =>
+              rails.push(new THREE.BoxGeometry(w, h, d).translate(x, y, z));
+            for (const side of [-1, 1]) {
+              rail(side * (span / 2 - .055), 0, .11, height);
+              rail(0, side * (height / 2 - .08), span, .16);
+              rail(side * .060, 0, .095, height);
+              rail(side * .24, 1.2 - height / 2, .05, .56, thickness / 2 + .05, .09);
+            }
+            rail(0, .98 - height / 2, span, .055);
+            const casing = item.mesh.children[0] as THREE.Mesh;
+            casing.geometry.dispose();
+            casing.geometry = mergeGeometries(rails); casing.material = darkMetal;
+            rails.forEach(g => g.dispose());
+            item.mesh.add(new THREE.Mesh(new THREE.PlaneGeometry(span - .15, height - .16), lobbyGlass));
+            item.mesh.userData.glassCladding = true;
+            report.drawCalls++;
+            return;
+          }
           const barrierStripe = new THREE.Mesh(new THREE.BoxGeometry(span - .42, .10, .025), pavedLine);
           barrierStripe.position.set(0, .82 - height / 2, thickness / 2 + .014);
           item.mesh.add(barrierStripe);
@@ -356,14 +467,25 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
         if (industrial || finish || height < 3) return;
 
         // Glass stays with its cladding member so it cannot cover a broken opening.
-        const shape = new THREE.PlaneGeometry(span - .22, height - .78);
-        const uv = shape.getAttribute('uv');
-        for (let i = 0; i < uv.count; i++) {
-          uv.setXY(i, uv.getX(i) * Math.max(1, Math.round(span / 10)), uv.getY(i) * Math.max(.5, height / 7));
+        // A low sill and real mullions frame the furnished lobby behind each breakable pane.
+        const paneHeight = Math.min(height - .56, 5.4);
+        const sill = .43, lower = -height / 2;
+        const beam = (x: number, y: number, w: number, h: number) =>
+          new THREE.BoxGeometry(w, h, thickness).translate(x, y, 0);
+        const crown = height - paneHeight - sill;
+        const pieces = [beam(0, lower + sill / 2, span, sill),
+          beam(0, height / 2 - crown / 2, span, crown)];
+        const bays = Math.max(1, Math.round(span / 2.65));
+        for (let i = 0; i <= bays; i++) {
+          pieces.push(beam((i / bays - .5) * (span - .12), lower + sill + paneHeight / 2, .12, paneHeight));
         }
-        const glass = new THREE.Mesh(shape, faceMaterial);
-        glass.position.z = thickness / 2 + .012;
-        glass.receiveShadow = true;
+        pieces.push(beam(0, lower + sill + paneHeight * .7, span - .12, .085));
+        const casing = item.mesh.children[0] as THREE.Mesh;
+        casing.geometry.dispose();
+        casing.geometry = mergeGeometries(pieces);
+        pieces.forEach(g => g.dispose());
+        const glass = new THREE.Mesh(new THREE.PlaneGeometry(span - .12, paneHeight), lobbyGlass);
+        glass.position.y = lower + sill + paneHeight / 2;
         item.mesh.add(glass);
         item.mesh.userData.glassCladding = true;
         report.drawCalls++;
@@ -415,6 +537,8 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
           lot.rotation.multiply(new THREE.Quaternion().setFromAxisAngle(UP, tower.entryYaw));
         }
         const structure = startStructure(tower, lot, approach ? 52 : 51);
+        // The upper curtain walls share one instanced draw per tower.
+        report.drawCalls++;
         const face = facades[tower.cladding];
         founded(lot, `${tower.id}_base`, first[0], first[1]);
         const gate = podium(lot, structure, first[0], first[1], first[2] - .42,
@@ -426,23 +550,53 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
         let base = first[2];
         for (let i = 1; i < tower.tiers.length; i++) {
           const [w, d, h, x = 0] = tower.tiers[i];
-          const body = part(lot, `${tower.id}_tier_${i}`, x, base, 0, w, h, d, roof, { structure });
-          const glassH = h - 1.05;
-          const cy = base + .48 + glassH*.5;
-          for (const side of [-1, 1]) {
-            panel(lot, x, cy, side * (d/2 + .02), w - .34, glassH, side > 0 ? 0 : Math.PI,
-              face, Math.max(1, Math.round(w / 13)), Math.max(1, Math.round(h / 6.4)), undefined, structure);
-            panel(lot, x + side * (w/2 + .02), cy, 0, d - .34, glassH, side * Math.PI/2,
-              face, Math.max(1, Math.round(d / 13)), Math.max(1, Math.round(h / 6.4)), undefined, structure);
-          }
+          const body = towerTier(lot, structure, `${tower.id}_tier_${i}`, face, x, base, w, h, d, tower.cladding, i);
           base += h;
           if (i === tower.tiers.length - 1) {
-            paintedRoof(lot, x, base, 0, structure);
+            if (tower.id === 'cobalto' || tower.id === 'darsena') paintedRoof(lot, x, base, 0, structure);
             record(tower, lot, x, base, 0, d, body, gate);
             part(lot, `${tower.id}_access`, x + w/2 - 2, base, -d/2 + 2,
               2, 1.55, 2.35, darkMetal, { surface: 'metal', structure });
+            if (tower.id==='cobalto') {
+              for(const side of [-1,1]) {
+                const cx=x+side*(w/2-.48), near=d/2-.66, far=-near;
+                const height=side<0?18.8:13.4;
+                crownBeam(lot,structure,`aguja_${side}`,new THREE.Vector3(cx,base,far),new THREE.Vector3(cx,base+height,far),.55,.62,steel);
+                crownBeam(lot,structure,`diagonal_${side}`,new THREE.Vector3(cx,base+.26,near),new THREE.Vector3(cx,base+height,far),.52,.53,steel);
+                for(let level=2;level<height-1.6;level+=2.65) {
+                  const end=THREE.MathUtils.lerp(near,far,level/height);
+                  part(lot,null,cx,base+level,(end+far)/2,.2,.18,end-far,steel,{structure});
+                }
+              }
+            } else if(tower.id==='prisma') {
+              // A sloping brass screen runs along the rear edge of its roof terrace.
+              const run=w/2-.6, cz=-d/2+1.3;
+              for(let j=0;j<7;j++) {
+                const f=j/6;
+                part(lot,`prisma_lama_${j}`,x+THREE.MathUtils.lerp(-run,run,f),base,cz,.34,3+f*9.5,2.1,ochre,{structure});
+              }
+              crownBeam(lot,structure,'corona',new THREE.Vector3(x-run,base+3,cz),new THREE.Vector3(x+run,base+12.5,cz),.53,2.5,ochre);
+            }
+            if (tower.id==='cobalto' || tower.id==='lucerna') {
+              const px=x-w/2+2.1, pz=d/2-2.1;
+              const mast=tower.id==='cobalto'?15.5:6.8;
+              part(lot, `${tower.id}_antenna_base`,px,base,pz,1.65,1.85,1.65,darkMetal,{surface:'metal',structure});
+              part(lot, `${tower.id}_antenna`,px,base+1.85,pz,.36,mast,.36,steel,{surface:'metal',structure});
+              for (let y=2.7;y<mast;y+=2.1) {
+                part(lot,null,px,base+y,pz,1.35,.10,.14,ochre,{structure});
+              }
+            } else {
+              // Screen the roof plant along one edge. The central landing area stays clear.
+              const px=x-w*.5+1.45, width=2.3, depth=d*.53;
+              part(lot,`${tower.id}_roof_plant`,px,base,0,width,2.5,depth,darkMetal,{surface:'metal',structure});
+              for(let y=.22;y<2.45;y+=.32) for(const side of [-1,1]) {
+                part(lot,null,px+side*(width/2+.025),base+y,0,.12,.13,depth+.12,steel,{structure});
+              }
+            }
           }
         }
+        interiors?.add(`interior_${tower.id}_vestibulo`, regionId, structure.group, 'lobby',
+          0, FOUNDATION_TOP, first[0], first[1], first[2] - .42 - FOUNDATION_TOP, tower.cladding);
         finishStructure(tower, lot, structure, first[0], first[1]);
         if (approach) {
           const sidewalkEdge = 22.75;
@@ -529,6 +683,8 @@ export function buildCityDistricts(regions: RegionManager, destructibles: Destru
       part(lot, null, 0, 4.56, 10.085, 6.15, .36, .16, ochre, { structure });
       panel(lot, 0, 6.95, 10.027, 10.6, 1.28, 0, signs, 1, 1, 3, structure);
       record(dock, lot, 0, dock.height, 0, 20, roofId, gate);
+      interiors?.add('interior_muelle_almacen', regionId, structure.group, 'warehouse',
+        0, FOUNDATION_TOP, 26, 20, 5.45 - FOUNDATION_TOP, 0);
       finishStructure(dock, lot, structure, 26, 20);
     } else {
       const market = district.landmarks[0], house = district.landmarks[1];

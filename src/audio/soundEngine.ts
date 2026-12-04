@@ -1,12 +1,16 @@
 import type { GameSettings, SurfaceType } from '../types';
 import { FlightScore, holdAudioParam } from './flightScore';
 import { ImpactSamples, type PanelSound } from './impactSamples';
+import type { UnifiedVehicle } from '../gameplay/vehicles';
+import type { Vector3 } from 'three';
 
 const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private waterFilter: BiquadFilterNode | null = null;
+  private lastCutoff = -1;
   private playbackGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private musicDuck: GainNode | null = null;
@@ -16,6 +20,11 @@ export class SoundEngine {
   private airGain: GainNode | null = null;
   private airFilter: BiquadFilterNode | null = null;
   private urbanGain: GainNode | null = null;
+  private trafficMotor: OscillatorNode | null = null;
+  private trafficFilter: BiquadFilterNode | null = null;
+  private trafficPan: StereoPannerNode | null = null;
+  private trafficGain: GainNode | null = null;
+  private trafficTimer = 0;
   private coastGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private opticGain: GainNode | null = null;
@@ -55,7 +64,12 @@ export class SoundEngine {
     peakControl.ratio.value = 12;
     peakControl.attack.value = 0.003;
     peakControl.release.value = 0.14;
-    this.masterGain.connect(this.playbackGain);
+    this.waterFilter = this.ctx.createBiquadFilter();
+    this.waterFilter.type = 'lowpass';
+    this.waterFilter.Q.value = .60;
+    this.waterFilter.frequency.value = 20000;
+    this.masterGain.connect(this.waterFilter);
+    this.waterFilter.connect(this.playbackGain);
     this.playbackGain.connect(peakControl);
     peakControl.connect(this.ctx.destination);
 
@@ -124,6 +138,23 @@ export class SoundEngine {
     urbFilter.connect(this.urbanGain);
     this.urbanGain.connect(this.ambienceDuck);
     urbSrc.start(0, 0.43);
+
+    // One reusable close pass. The wide, distant city bed remains underneath.
+    this.trafficMotor = this.ctx.createOscillator();
+    this.trafficMotor.type = 'triangle';
+    this.trafficMotor.frequency.value = 42;
+    const motorLevel = this.ctx.createGain();
+    motorLevel.gain.value = .22;
+    this.trafficFilter = this.ctx.createBiquadFilter();
+    this.trafficFilter.type = 'bandpass';
+    this.trafficFilter.Q.value = .54;
+    this.trafficPan = this.ctx.createStereoPanner();
+    this.trafficGain = this.ctx.createGain();
+    this.trafficGain.gain.value = 0;
+    urbSrc.connect(this.trafficFilter).connect(this.trafficPan);
+    this.trafficMotor.connect(motorLevel).connect(this.trafficPan);
+    this.trafficPan.connect(this.trafficGain).connect(this.ambienceDuck);
+    this.trafficMotor.start();
 
     // 3. Coastal ocean surf & sea breeze
     const coastSrc = this.ctx.createBufferSource();
@@ -214,6 +245,38 @@ export class SoundEngine {
     this.coastGain.gain.setTargetAtTime(coast * 0.105 * surfWave * groundWeight, now, 0.26);
 
     this.score?.update(dt, speedMps, flying, boosting, isBraking);
+  }
+
+  public updateTraffic(dt: number, cars: readonly UnifiedVehicle[], listener: Vector3, right: Vector3): void {
+    if (!this.scorePlaying || !this.ctx || !this.trafficGain || !this.trafficFilter || !this.trafficMotor || !this.trafficPan) return;
+    this.trafficTimer -= dt;
+    if (this.trafficTimer > 0) return;
+    this.trafficTimer = .10;
+    let nearest: UnifiedVehicle | undefined;
+    let closestSq = 42 * 42;
+    for (const car of cars) {
+      if (car.mode !== 'traffic' || !car.mesh.visible || car.currentTrafficSpeed < .5) continue;
+      const distanceSq = listener.distanceToSquared(car.position);
+      if (distanceSq >= closestSq) continue;
+      nearest = car;
+      closestSq = distanceSq;
+    }
+    const now = this.ctx.currentTime;
+    if (!nearest) {
+      this.trafficGain.gain.setTargetAtTime(0, now, .12);
+      return;
+    }
+    const distance = Math.max(1, Math.sqrt(closestSq));
+    const dx = (nearest.position.x - listener.x) / distance;
+    const dy = (nearest.position.y - listener.y) / distance;
+    const dz = (nearest.position.z - listener.z) / distance;
+    const speed = Math.min(30, nearest.currentTrafficSpeed);
+    const receding = speed * (dx * nearest.forward.x + dy * nearest.forward.y + dz * nearest.forward.z);
+    const proximity = 1 - distance / 42;
+    this.trafficPan.pan.setTargetAtTime(Math.max(-1, Math.min(1, dx * right.x + dy * right.y + dz * right.z)), now, .12);
+    this.trafficMotor.frequency.setTargetAtTime((38 + speed * 2.4) * 343 / (343 + receding), now, .15);
+    this.trafficFilter.frequency.setTargetAtTime(320 + speed * 26 + proximity * 460, now, .12);
+    this.trafficGain.gain.setTargetAtTime(.34 * proximity * proximity * Math.min(1, speed / 5), now, .12);
   }
 
   public setScorePlaying(playing: boolean): void {
@@ -431,6 +494,14 @@ export class SoundEngine {
     flt.connect(ng);
     ng.connect(this.masterGain);
     src.start(now, 0.1, 0.6);
+  }
+
+  public setSubmersion(depth: number): void {
+    if (!this.ctx || !this.waterFilter) return;
+    const cutoff = 850 + 19150 * Math.exp(-Math.max(0, depth - .6) * 1.12);
+    if (Math.abs(cutoff - this.lastCutoff) < 30) return;
+    this.lastCutoff = cutoff;
+    this.waterFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, .12);
   }
 
   public playImpactSlam(isWater = false): void {

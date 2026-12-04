@@ -1,0 +1,25 @@
+{
+  "origen": "Mapa de datos del terreno de IMPACT: BEYOND",
+  "canales": {
+    "R": "Briznas de pradera originales generadas para el juego.",
+    "G": "Luminancia del material escaneado Coast Sand 01, ajustada para el relieve de orilla.",
+    "B": "Manchas de vegetación originales en tres escalas."
+  },
+  "arena": {
+    "asset": "coast_sand_01",
+    "channel": "Diffuse",
+    "file": "textures/coast_sand_01_diff_1k.jpg",
+    "url": "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/coast_sand_01/coast_sand_01_diff_1k.jpg",
+    "asset_url": "https://polyhaven.com/a/coast_sand_01",
+    "license": "CC0",
+    "license_url": "https://polyhaven.com/license",
+    "authors": {
+      "Rob Tuytel": "All"
+    },
+    "bytes": 960614,
+    "md5": "a1e243fc8635806381505c7dc44b192a",
+    "sha256": "58af2e40100f7f405703a86d593af64379f822c4786850def23ecfc921450d54"
+  },
+  "source_sha256": "58af2e40100f7f405703a86d593af64379f822c4786850def23ecfc921450d54",
+  "output_sha256": "305930d54393ab82e06e59f9ff2114fff596177a91d95766688ff56bea1f3439"
+}

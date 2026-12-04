@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { WallMaterialKey } from './config/gameplayConfig';
+import type { FlightSpeedLevel, WallMaterialKey } from './config/gameplayConfig';
+import type { TerrainDamageSave } from './world/terrainDamage';
+import type { PavementScarSave } from './world/pavementScars';
 
 export type HeroId = 'H01' | 'H02';
 
@@ -11,6 +13,10 @@ export type CityId =
   | 'vertice_norte'
   | 'bazar_alba'
   | 'estacion_meridiana'
+  | 'costa_ambar'
+  | 'altos_de_lumbre'
+  | 'villa_olivar'
+  | 'nova_austral'
   | 'zona_pruebas';
 
 export type RegionId =
@@ -132,11 +138,12 @@ export type DestructibleKind = 'tree' | 'prop' | 'wall_module' | 'support_column
 
 export type VehicleDamageState = 'intact' | 'damaged' | 'disabled';
 
-export type GrabbableKind = 'vehicle' | 'crate' | 'tree_log' | 'debris' | 'robot_part' | 'fragile_cargo';
+export type GrabbableKind = 'vehicle' | 'crate' | 'tree_log' | 'debris' | 'robot_part' | 'fragile_cargo' | 'boulder';
 
 export type CarryContacts = readonly [THREE.Vector3, THREE.Vector3];
 
 export interface PropBreakage {
+  flammable?: boolean;
   health: number;
   resistance: number;
   dustColor: number;
@@ -144,7 +151,20 @@ export interface PropBreakage {
   makeFragment: (index: number, dimensions: [number, number, number]) => THREE.Group;
 }
 
+export interface WorldPickupSave {
+  source: string;
+  position: [number,number,number];
+  rotation: [number,number,number,number];
+  velocity: [number,number,number];
+  spin: [number,number,number];
+  hp: number;
+  asleep: boolean;
+  held: boolean;
+  thrown: boolean;
+}
+
 export interface SharedPhysicsProp {
+  worldSourceId?: string;
   parentPropId?: string;
   collisionHalfExtents?: THREE.Vector3;
   surface?: SurfaceType;
@@ -271,20 +291,27 @@ export interface DiagnosticsSnapshot {
 }
 
 export interface SaveDataV3 {
+  urbanCuts?: import('./world/laserCutBuildings').UrbanCutRecord[];
+  colossi?: ColossusSave[];
   version: 3;
+  planetRadiusM?: number;
   savedAt: string;
   worldTimeHours: number;
   heroId: HeroId;
   position: [number, number, number];
   heroForward: [number, number, number];
   isFlying: boolean;
-  speedLevel: 1 | 2 | 3 | 4 | 5;
+  speedLevel: FlightSpeedLevel;
   trust: TrustState;
   creativeMode: boolean;
   customMarker: MapMarker | null;
   completedActivities: string[];
   brokenDestructibles: string[];
   brokenNature?: string[];
+  worldPickups?: WorldPickupSave[];
+  terrainDamage?: TerrainDamageSave;
+  opticBurns?: import('./world/opticBurns').SavedBurn[];
+  pavementScars?: PavementScarSave[];
   collapsedBuildings: string[];
   vehicleStates: Array<{
     id: string;
@@ -297,6 +324,14 @@ export interface SaveDataV3 {
 }
 
 export type { WallMaterialKey };
+
+export interface ColossusSave {
+  kind: 'kaiju' | 'siege_mech';
+  city?: CityId;
+  hp: number;
+  leftHp: number;
+  rightHp: number;
+}
 
 export interface HudSnapshot {
   screen: 'menu' | 'playing' | 'paused' | 'map';
@@ -314,10 +349,11 @@ export interface HudSnapshot {
   isAiming: boolean;
   isShielding: boolean;
   isInCombat: boolean;
-  speedLevel: 1 | 2 | 3 | 4 | 5;
+  speedLevel: FlightSpeedLevel;
   speedDisplayMps: number;
   speedActualMps: number;
   altitudeM: number;
+  waterDepthM: number;
   isBoosting: boolean;
   isBraking: boolean;
   heroHp: number;
@@ -347,6 +383,8 @@ export interface HudSnapshot {
     stateLabel: string;
     disarmed: boolean;
   } | null;
+  colossusHud: { name: string; health: number; left: boolean; right: boolean; cue: string } | null;
+  cuttingProgress: number | null;
   lockedTargetScreen: {x:number;y:number;visible:boolean;name:string} | null;
   lockedTargetId: string | null;
   laserHeat: number;

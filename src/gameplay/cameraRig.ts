@@ -30,6 +30,7 @@ export class CameraRig {
   public lastCollDist = GAMEPLAY_CONFIG.camera.runDist;
   public lastDesiredDist = GAMEPLAY_CONFIG.camera.runDist;
   public isObstructed = false;
+  public lensStrength = 0;
 
   private currentLookAt = new THREE.Vector3();
   private currentPos = new THREE.Vector3();
@@ -39,7 +40,7 @@ export class CameraRig {
   private smoothCollDist = GAMEPLAY_CONFIG.camera.runDist;
   private smoothFov = GAMEPLAY_CONFIG.camera.baseFovDeg;
   private smoothRoll = 0;
-  private lockShoulderOffset = 0;
+  private boomSide = 0;
   private smoothLead = new THREE.Vector3();
   private prevForwardSnap = new THREE.Vector3(0, 1, 0);
   private smoothCamYawRate = 0;
@@ -79,7 +80,8 @@ export class CameraRig {
     this.camRight.crossVectors(this.camForward, this.camUp).normalize();
     this.prevForwardSnap.copy(this.camForward);
 
-    this.lockShoulderOffset = 0;
+    this.boomSide = 0;
+    this.lensStrength = 0;
     this.pitch = -0.14;
     this.smoothCamYawRate = 0;
     this.smoothDesiredDist = camCfg.runDist;
@@ -149,7 +151,7 @@ export class CameraRig {
       .copy(this._lookDir)
       .multiplyScalar(-dist)
       .addScaledVector(this.camUp, 0.48)
-      .addScaledVector(this.camRight, this.lockShoulderOffset);
+      .addScaledVector(this.camRight, this.boomSide);
   }
 
   public update(dt: number, input: CameraRigInput, collision: CollisionWorld): void {
@@ -177,7 +179,12 @@ export class CameraRig {
     this.camRight.crossVectors(this.camForward, this.camUp).normalize();
     this.camForward.crossVectors(this.camUp, this.camRight).normalize();
 
-    this.lockShoulderOffset = THREE.MathUtils.lerp(this.lockShoulderOffset,input.lockTarget?1.65:0,1-Math.exp(-8*dt));
+    const onFoot = !isFlying && !isAiming && !isHoldingProp && !isInCombat && !input.lockTarget;
+    const streetOffset = onFoot ? c.groundShoulderX : 0;
+    const freeFlight = isFlying && !isHoldingProp && !isAiming && !input.lockTarget;
+    const cruising = freeFlight ? THREE.MathUtils.smoothstep(heroVel.length(), 6, 42) : 0;
+    const boomTarget = input.lockTarget ? 1.65 : freeFlight ? .50 + 1.65 * cruising : streetOffset;
+    this.boomSide = THREE.MathUtils.lerp(this.boomSide, boomTarget, 1 - Math.exp(-8 * dt));
     if (input.lockTarget) {
       const toTarget = this._lookDir.subVectors(input.lockTarget, heroPos).addScaledVector(this.camUp,-1.5);
       const vertical = toTarget.dot(this.camUp);
@@ -191,6 +198,11 @@ export class CameraRig {
     }
     const flightFraming = isFlying && !isAiming && !input.lockTarget;
     const motionFraming = flightFraming && !settings.reduceCameraShake && settings.speedEffects;
+    const speed = heroVel.length();
+    const barrel = .11 * THREE.MathUtils.smoothstep(speed, 60, 155)
+      + .16 * THREE.MathUtils.smoothstep(speed, 155, 450);
+    this.lensStrength = motionFraming
+      ? THREE.MathUtils.lerp(this.lensStrength, barrel, 1 - Math.exp(-7 * dt)) : 0;
     const accelerationCue = motionFraming ? flightAccelerationCue : 0;
     const bankStrength = THREE.MathUtils.smoothstep(speedNorm, 0.035, 0.33);
 
@@ -209,7 +221,8 @@ export class CameraRig {
         flightZone === 'viaje'
           ? THREE.MathUtils.lerp(c.urbanFlightDist, c.travelFlightDist, speedNorm)
           : c.urbanFlightDist + speedNorm * 0.9;
-      targetDist += accelerationCue * (accelerationCue > 0 ? 0.9 : 0.65);
+      if (freeFlight) targetDist = THREE.MathUtils.lerp(4.9, 5.4, cruising);
+      targetDist += accelerationCue * (accelerationCue > 0 ? .42 : .55);
     } else if (isInCombat) {
       targetDist = c.combatDist;
     } else if (speedNorm < 0.25) {
@@ -227,12 +240,13 @@ export class CameraRig {
     this.lastDesiredDist = this.smoothDesiredDist;
 
     // 2. FOV expansion gated by settings.speedEffects
+    const baseFov = onFoot ? c.groundFovDeg : c.baseFovDeg;
     const targetFov = isAiming
       ? c.aimFovDeg
       : settings.speedEffects
-        ? THREE.MathUtils.clamp(c.baseFovDeg + (isFlying ? fovBoost + accelerationCue * 1.8 : speedNorm * 5.0),
-          c.baseFovDeg, c.maxFovDeg)
-        : c.baseFovDeg;
+        ? THREE.MathUtils.clamp(baseFov + (isFlying ? fovBoost + accelerationCue * 1.8 : speedNorm * 5.0),
+          baseFov, c.maxFovDeg)
+        : baseFov;
     const fovAlpha = 1 - Math.exp(-6.0 * dt);
     this.smoothFov = THREE.MathUtils.lerp(this.smoothFov, targetFov, fovAlpha);
     if (Math.abs(this.camera.fov - this.smoothFov) > 0.05) {
@@ -248,7 +262,8 @@ export class CameraRig {
     const turnLead = motionFraming ? THREE.MathUtils.clamp(-this.smoothCamYawRate * 0.18, -0.35, 0.35) * bankStrength : 0;
     const velLeadLat = flightFraming ? THREE.MathUtils.clamp(horizLatVel * 0.016, -0.85, 0.85) : 0;
     const velLeadUp = flightFraming ? THREE.MathUtils.clamp(heroVel.dot(this.camUp) * 0.024, -0.65, 0.65) : 0;
-    const shoulderOffset = isAiming ? c.aimShoulderX : isHoldingProp ? c.carryShoulderX : 0;
+    const shoulderOffset = isAiming ? c.aimShoulderX : isHoldingProp ? c.carryShoulderX
+      : freeFlight ? .48 + .20 * cruising : streetOffset;
     this._desiredLead.copy(this.camRight).multiplyScalar(shoulderOffset + velLeadLat + turnLead).addScaledVector(this.camUp, velLeadUp);
     this.smoothLead.lerp(this._desiredLead, 1 - Math.exp(-7.2 * dt));
 
@@ -258,6 +273,7 @@ export class CameraRig {
     this._pivot.copy(heroPos).addScaledVector(this.camUp, basePivotH);
 
     this.computeOffsetInto(this.smoothDesiredDist, this._offset);
+    this._offset.addScaledVector(this.camUp, .85 * cruising);
     this._idealPos.copy(this._pivot).add(this._offset);
 
     const safeT = collision.raycastCamera(
@@ -293,7 +309,7 @@ export class CameraRig {
     } else {
       // Keep a short chase lag during cruise without pulling the hero out of the frame.
       if (flightFraming) {
-        const follow = 0.75 * THREE.MathUtils.smoothstep(speedNorm, 0.15, 0.85);
+        const follow = freeFlight ? .92 * cruising : .75 * THREE.MathUtils.smoothstep(speedNorm, .15, .85);
         this._flightTransport.subVectors(heroPos, this.previousHeroPos).multiplyScalar(follow);
         this.currentPos.add(this._flightTransport);
         this.currentLookAt.add(this._flightTransport);
@@ -348,6 +364,7 @@ export class CameraRig {
       up: this.camUp.toArray(),
       forward: this.camForward.toArray(),
       fov: +this.camera.fov.toFixed(2),
+      lensStrength: +this.lensStrength.toFixed(4),
       bankDeg: +THREE.MathUtils.radToDeg(this.smoothRoll).toFixed(2),
       collDist: +this.lastCollDist.toFixed(3),
       desiredDist: +this.lastDesiredDist.toFixed(3),

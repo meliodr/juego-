@@ -12,6 +12,8 @@ export function setFacadeDaylight(daylight: number): void {
   climate.windowIntensity = THREE.MathUtils.lerp(1.22, 0.18, daylight);
 }
 
+export function getWindowIntensity(): number { return climate.windowIntensity; }
+
 function sheet() {
   const surface = document.createElement('canvas');
   surface.width = WIDTH;
@@ -41,6 +43,10 @@ export function makeFacade(base: string, glass: string, line: string, seed: numb
   finish.ctx.fillStyle = 'rgb(0,222,28)';
   finish.ctx.fillRect(0, 0, WIDTH, HEIGHT);
   let state = seed + 613;
+  const tint = new THREE.Color(glass);
+  const mid = tint.clone().multiplyScalar(.60).getStyle();
+  const low = tint.clone().multiplyScalar(.19).getStyle();
+  const foot = tint.clone().multiplyScalar(.10).getStyle();
   const random = () => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return state / 4294967296;
@@ -62,9 +68,9 @@ export function makeFacade(base: string, glass: string, line: string, seed: numb
       color.ctx.fillRect(x - 2, y - 2, width + 4, 49);
       const pane = color.ctx.createLinearGradient(x, y, x + 12, y + 45);
       pane.addColorStop(0, glass);
-      pane.addColorStop(0.32, '#698795');
-      pane.addColorStop(0.70, '#344e5c');
-      pane.addColorStop(1, '#253742');
+      pane.addColorStop(0.32, mid);
+      pane.addColorStop(0.70, low);
+      pane.addColorStop(1, foot);
       color.ctx.fillStyle = pane;
       color.ctx.fillRect(x, y, width, 45);
       finish.ctx.fillStyle = `rgb(0,${Math.round(45 + intensity * 48)},159)`;

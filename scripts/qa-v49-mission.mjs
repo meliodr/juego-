@@ -115,8 +115,13 @@ async function keyboardQuest(page) {
     }
     function land() {
       key('KeyC', true);
-      for (let i = 0; i < 180 && q.getState().isFlying; i++) step();
+      for (let i = 0; i < 180 && q.getState().altitudeM > .6; i++) step();
       key('KeyC', false);
+      if (q.getState().isFlying) {
+        key('KeyF', true);
+        key('KeyF', false);
+      }
+      for (let i = 0; i < 120 && !q.getState().isGrounded; i++) step();
       step(8);
     }
 

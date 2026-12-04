@@ -1,5 +1,7 @@
+import { TrafficBodywork } from '../graphics/trafficBodywork';
 import * as THREE from 'three';
 import { disposeOwnedHierarchy } from '../graphics/dispose';
+import { vehicleBodies, type VehicleVariant } from '../graphics/trafficFleet';
 import { CarryContacts, CityId, OBBCollider, RegionId, VehicleDamageState } from '../types';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { CollisionWorld } from '../world/collision';
@@ -14,6 +16,7 @@ import {
   placeOnSphere,
 } from '../world/planet';
 import { DestructibleSystem } from '../world/destructibles';
+import { attachDistrictVehicleVisual, detachVehicleVisual } from '../world/yardDistrictVehicleVisual';
 import { VfxManager } from '../character/vfx';
 
 export type VehicleMode = 'traffic' | 'stopped' | 'held' | 'physics' | 'disabled';
@@ -27,6 +30,7 @@ export interface RoadNode {
   up: THREE.Vector3;
   nextIds: string[];
   intersectionGroup?: string;
+  parking?: boolean;
 }
 
 export interface UnifiedVehicle {
@@ -34,7 +38,7 @@ export interface UnifiedVehicle {
   label: string;
   cityId: CityId;
   regionId: RegionId;
-  variant: 'sedan' | 'suv' | 'van' | 'pickup' | 'truck';
+  variant: VehicleVariant;
   mesh: THREE.Group;
   bodyMat: THREE.MeshStandardMaterial;
   onDisabled?: (vehicle: UnifiedVehicle) => void;
@@ -94,7 +98,11 @@ export class VehicleSystem {
   private readonly destructibles: DestructibleSystem;
   private onImpactCallback?: (pos: THREE.Vector3, dir: THREE.Vector3, speed: number, veh: UnifiedVehicle) => void;
 
-  private sharedWheelGeo: THREE.CylinderGeometry;
+  private readonly trafficSources = new Map<string, Promise<THREE.Group>>();
+  private readonly trafficModels = new WeakMap<UnifiedVehicle, ReturnType<typeof attachDistrictVehicleVisual> | null>();
+
+  private readonly bodywork = new TrafficBodywork();
+  private readonly wheelMotion = new WeakMap<UnifiedVehicle, (travel: number) => void>();
   private sharedWheelMat: THREE.MeshStandardMaterial;
   private sharedGlassMat: THREE.MeshStandardMaterial;
   private sharedHeadMat: THREE.MeshStandardMaterial;
@@ -136,8 +144,6 @@ export class VehicleSystem {
     this.destructibles = destructibles;
     this.onImpactCallback = onImpact;
 
-    this.sharedWheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.28, 10);
-    this.sharedWheelGeo.rotateZ(Math.PI / 2);
     this.sharedWheelMat = new THREE.MeshStandardMaterial({ color: 0x16181c, roughness: 0.9 });
     this.sharedGlassMat = new THREE.MeshStandardMaterial({ color: 0x203547, roughness: 0.16, metalness: 0.55 });
     this.sharedHeadMat = new THREE.MeshStandardMaterial({ color: 0xfff5db, emissive: 0x80724d });
@@ -291,79 +297,44 @@ export class VehicleSystem {
     health?: number;
     onDisabled?: (vehicle: UnifiedVehicle) => void;
   }): UnifiedVehicle {
-    const g = new THREE.Group();
     const bodyMat = new THREE.MeshStandardMaterial({
       color: opts.colorHex,
       roughness: 0.34,
       metalness: 0.45,
     });
 
-    const isTruck = opts.variant === 'truck';
+    const isTruck = opts.variant === 'truck' || opts.variant === 'bus';
     const bodyLen = isTruck ? 5.6 : opts.variant === 'van' || opts.variant === 'pickup' ? 4.4 : 4.0;
     const bodyW = isTruck ? 2.15 : 1.88;
     const bodyH = isTruck ? 1.1 : 0.72;
     const cabH = isTruck ? 1.05 : opts.variant === 'suv' ? 0.68 : 0.54;
-    const cabLen = isTruck ? 1.65 : opts.variant === 'van' ? 2.8 : opts.variant === 'pickup' ? 1.45 : 1.95;
-    const cabZ = isTruck ? 1.55 : opts.variant === 'pickup' ? 0.48 : -0.1;
+    const {root: g, updateWheels} = this.bodywork.build(opts.variant, bodyW, bodyLen,
+      .72 - bodyH / 2, cabH, {
+        paint: bodyMat, glass: this.sharedGlassMat, rubber: this.sharedWheelMat,
+        head: this.sharedHeadMat, tail: this.sharedTailMat,
+      });
 
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(bodyW, bodyH, bodyLen), bodyMat);
-    chassis.position.y = 0.72;
-    chassis.castShadow = true;
-    chassis.receiveShadow = true;
-    g.add(chassis);
-
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(bodyW - 0.16, cabH, cabLen), this.sharedGlassMat);
-    cab.position.set(0, 1.08 + cabH * 0.5, cabZ);
-    cab.castShadow = true;
-    g.add(cab);
-
-    if (isTruck) {
-      const cargoBox = new THREE.Mesh(
-        new THREE.BoxGeometry(bodyW + 0.04, 1.5, 3.3),
-        new THREE.MeshStandardMaterial({ color: 0xcbd2d9, roughness: 0.58 })
-      );
-      cargoBox.position.set(0, 1.55, -1.05);
-      cargoBox.castShadow = true;
-      g.add(cargoBox);
-    }
-
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(bodyW - 0.2, 0.08, cabLen - 0.1), bodyMat);
-    roof.position.set(0, cab.position.y + cabH * 0.5, cabZ);
-    g.add(roof);
-
-    const headL = new THREE.Mesh(new THREE.BoxGeometry(bodyW - 0.26, 0.15, 0.08), this.sharedHeadMat);
-    headL.position.set(0, 0.74, bodyLen * 0.5 + 0.02);
-    const tailL = new THREE.Mesh(new THREE.BoxGeometry(bodyW - 0.26, 0.15, 0.08), this.sharedTailMat);
-    tailL.position.set(0, 0.76, -bodyLen * 0.5 - 0.02);
-    g.add(headL, tailL);
-
-    for (const [wx, wz] of [
-      [-bodyW * 0.5, bodyLen * 0.32],
-      [bodyW * 0.5, bodyLen * 0.32],
-      [-bodyW * 0.5, -bodyLen * 0.32],
-      [bodyW * 0.5, -bodyLen * 0.32],
-    ]) {
-      const w = new THREE.Mesh(this.sharedWheelGeo, this.sharedWheelMat);
-      w.position.set(wx, 0.36, wz);
-      g.add(w);
-    }
-
+    const cityBody = opts.permanent !== false && (opts.regionId ?? opts.cityId) !== 'zona_pruebas'
+      ? vehicleBodies[opts.variant] : undefined;
+    const dimensions = opts.dimensions ?? cityBody;
     const defaultMass =
       opts.mass ??
+      cityBody?.mass ??
       (isTruck ? 3.1 : opts.variant === 'van' ? 2.1 : opts.variant === 'pickup' ? 1.8 : opts.variant === 'suv' ? 1.6 : 1.2);
-    const halfHeight = (opts.dimensions?.height ?? Math.max(1.08 + cabH + 0.04, isTruck ? 2.30 : 0)) * 0.5;
-    const halfWidth = opts.dimensions ? opts.dimensions.width * 0.5 : bodyW * 0.5 + 0.14;
-    const halfLength = opts.dimensions ? opts.dimensions.length * 0.5 : bodyLen * 0.5 + 0.06;
+    const halfHeight = (dimensions?.height ?? Math.max(1.08 + cabH + 0.04, isTruck ? 2.30 : 0)) * 0.5;
+    const halfWidth = dimensions ? dimensions.width * 0.5 : bodyW * 0.5 + 0.14;
+    const halfLength = dimensions ? dimensions.length * 0.5 : bodyLen * 0.5 + 0.06;
     const health = opts.health ?? (isTruck ? 105 : 65);
-    if (opts.dimensions) {
+    if (dimensions) {
       const bounds = new THREE.Box3().setFromObject(g).getSize(new THREE.Vector3());
-      g.scale.set(opts.dimensions.width / bounds.x, opts.dimensions.height / bounds.y, opts.dimensions.length / bounds.z);
+      g.scale.set(dimensions.width / bounds.x, dimensions.height / bounds.y, dimensions.length / bounds.z);
     }
 
-    const underbodyY = 0.72 - bodyH * 0.5 - halfHeight;
+    const underbodyY = (0.72 - bodyH * 0.5) * g.scale.y - halfHeight;
     const up = (opts.up ?? getUpAt(opts.pos)).clone().normalize();
     const forward = opts.forward ? opts.forward.clone() : new THREE.Vector3(0, 1, 0);
-    parallelTransportForward(UP_Y, up, forward);
+    // Both public spawn paths supply a heading in world space. Project it onto the local road.
+    parallelTransportForward(up, up, forward);
 
     const centerPos = opts.pos.clone().addScaledVector(up, halfHeight);
     const wrapper = new THREE.Group();
@@ -389,7 +360,7 @@ export class VehicleSystem {
       angVel: new THREE.Vector3(),
       up: up.clone(),
       forward: forward.clone(),
-      radius: opts.dimensions ? Math.max(halfLength, halfWidth) : isTruck ? 2.0 : 1.65,
+      radius: dimensions ? Math.max(halfLength, halfWidth) : isTruck ? 2.0 : 1.65,
       halfWidth,
       halfHeight,
       // The inner chassis is higher than the wheels and the collider's bottom.
@@ -423,10 +394,50 @@ export class VehicleSystem {
       appliedAttacks: new Set(),
     };
 
+    this.wheelMotion.set(veh, updateWheels);
     this.orientVehicleMesh(veh);
     this.vehicles.push(veh);
     this.syncCollider(veh);
     return veh;
+  }
+
+  private loadTrafficVisual(vehicle: UnifiedVehicle): void {
+    // Transient mission actors and the test yard keep their own presentation and disposal paths.
+    const name = vehicleBodies[vehicle.variant].model;
+    if (!vehicle.permanent || vehicle.regionId === 'zona_pruebas' || vehicle.id === 'cen_driver_van' ||
+        !name || this.trafficModels.has(vehicle)) return;
+    this.trafficModels.set(vehicle, null);
+    let source = this.trafficSources.get(name);
+    if (!source) {
+      source = import('three/addons/loaders/GLTFLoader.js')
+        .then(({ GLTFLoader }) => new GLTFLoader().loadAsync(`./map-yard/IB_Traffic_${name}.glb`))
+        .then(asset => asset.scene);
+      this.trafficSources.set(name, source);
+    }
+    void source.then(model => {
+      if (!this.vehicles.includes(vehicle)) return;
+      this.trafficModels.set(vehicle, attachDistrictVehicleVisual(vehicle, model, true));
+    }).catch(() => { /* The physical vehicle keeps its built-in mesh. */ });
+  }
+
+  public getVisualsForQa() {
+    return this.vehicles.filter(vehicle => vehicle.mesh.visible).map(vehicle => {
+      vehicle.mesh.updateWorldMatrix(true, true);
+      const inverse = vehicle.mesh.matrixWorld.clone().invert();
+      const bounds = new THREE.Box3(), transform = new THREE.Matrix4(), vertex = new THREE.Vector3();
+      for (const child of vehicle.mesh.children) child.traverseVisible(mesh => {
+        if (!(mesh instanceof THREE.Mesh)) return;
+        transform.multiplyMatrices(inverse, mesh.matrixWorld);
+        const positions = mesh.geometry.getAttribute('position');
+        for (let i = 0; i < positions.count; i++) {
+          bounds.expandByPoint(vertex.fromBufferAttribute(positions, i).applyMatrix4(transform));
+        }
+      });
+      return { id: vehicle.id, city: vehicle.cityId, label: vehicle.label, variant: vehicle.variant,
+        loadedModel: vehicle.mesh.children.find(child => child.name === 'district-model-' + vehicle.id)?.name ?? null,
+        footprint: [vehicle.halfWidth * 2, vehicle.halfHeight * 2, vehicle.halfLength * 2],
+        visibleSize: bounds.getSize(new THREE.Vector3()).toArray() };
+    });
   }
 
   public removeVehicleById(id: string): void {
@@ -435,7 +446,8 @@ export class VehicleSystem {
     const [v] = this.vehicles.splice(idx, 1);
     this.collision.removeBoxById(v.colliderId);
     this.group.remove(v.mesh);
-    disposeOwnedHierarchy(v.mesh,new Set([this.sharedWheelGeo]),new Set([this.sharedWheelMat,this.sharedGlassMat,this.sharedHeadMat,this.sharedTailMat]));
+    detachVehicleVisual(v);
+    disposeOwnedHierarchy(v.mesh,this.bodywork.geometry,new Set([this.bodywork.alloy,this.sharedWheelMat,this.sharedGlassMat,this.sharedHeadMat,this.sharedTailMat]));
   }
 
   public assignDriver(
@@ -659,6 +671,7 @@ export class VehicleSystem {
       .map((v) => ({
         id: v.id,
         pos: [v.position.x, v.position.y, v.position.z] as [number, number, number],
+        halfHeightM: v.halfHeight,
         quat: [v.mesh.quaternion.x, v.mesh.quaternion.y, v.mesh.quaternion.z, v.mesh.quaternion.w] as [
           number,
           number,
@@ -674,6 +687,7 @@ export class VehicleSystem {
     saved: Array<{
       id: string;
       pos: [number, number, number];
+      halfHeightM?: number;
       quat?: [number, number, number, number];
       mode: 'traffic' | 'stopped' | 'physics' | 'disabled';
       damageState: VehicleDamageState;
@@ -690,6 +704,15 @@ export class VehicleSystem {
       v.damageState = st.damageState;
       v.position.set(st.pos[0], st.pos[1], st.pos[2]);
       getUpAt(v.position, v.up);
+      if (v.regionId !== 'zona_pruebas' && (v.mode === 'traffic' || v.mode === 'stopped')) {
+        // Old traffic saves placed the car's pivot at the middle of the proxy body.
+        // The generic neighborhood slot previously contained either a sedan or a van.
+        const oldVariant = v.id.startsWith('life_car_') ? 'sedan' : v.variant;
+        const previousHalfHeight = oldVariant === 'truck' ? 1.15 : oldVariant === 'suv' ? .9 : .83;
+        const savedHalfHeight = typeof st.halfHeightM === 'number' && Number.isFinite(st.halfHeightM) && st.halfHeightM > 0
+          ? st.halfHeightM : previousHalfHeight;
+        v.position.addScaledVector(v.up, v.halfHeight - savedHalfHeight);
+      }
       v.mesh.position.copy(v.position);
       if (st.quat) {
         v.mesh.quaternion.set(st.quat[0], st.quat[1], st.quat[2], st.quat[3]);
@@ -743,6 +766,10 @@ export class VehicleSystem {
 
       const distSq = v.position.distanceToSquared(playerPos);
 
+      if (distSq < 120 * 120) this.loadTrafficVisual(v);
+      const trafficModel = this.trafficModels.get(v);
+      if (v.mode !== 'traffic') trafficModel?.(v.damageState);
+
       if (v.damageState !== 'intact' && distSq < 150 * 150) {
         v.smokeTimer -= dt;
         if (v.smokeTimer <= 0) {
@@ -774,7 +801,7 @@ export class VehicleSystem {
         this._toTarget.addScaledVector(v.up, -radDot);
         const distToNode = this._toTarget.length();
 
-        if (distToNode < 3.6) {
+        if (distToNode < (targetNode.parking ? 0.85 : 3.6)) {
           v.currentNodeId = targetNode.id;
           if (v.driverNpcId && v.driverDestRoadId === targetNode.id) {
             const cb = v.onDriverArrive;
@@ -792,8 +819,9 @@ export class VehicleSystem {
             v.targetNodeId = v.pathQueue.shift()!;
           } else if (targetNode.nextIds.length > 0) {
             // Simple balanced loop selection avoiding immediate U-turn unless dead-end
-            const nextIdx = (v.id.length + Math.floor(v.position.x)) % targetNode.nextIds.length;
-            v.targetNodeId = targetNode.nextIds[Math.abs(nextIdx)];
+            const lanes = targetNode.nextIds.filter(id => !this.roadNodes.get(id)?.parking);
+            const nextIdx = Math.abs(v.id.length + Math.floor(v.position.x)) % Math.max(1, lanes.length);
+            v.targetNodeId = lanes[nextIdx] ?? null;
           }
           continue;
         }
@@ -912,6 +940,14 @@ export class VehicleSystem {
           this._bodyHalf.set(v.halfWidth, v.halfHeight, v.halfLength);
           this._ignoreSet.clear();
           this._ignoreSet.add(v.colliderId);
+          // The wheel support already follows the top of a tiled street. A tire reaching
+          // the overlap should not register the upright edge of that same road as a wall.
+          this.collision.queryNearInto3D(v.position.x, v.position.y, v.position.z, v.halfLength + 1, this._nearCols);
+          for (const box of this._nearCols) {
+            if (box.tag !== 'road' || box.surface !== 'asphalt' || box.maxY - box.minY > 0.5) continue;
+            this._locPt.subVectors(this._feetStart, box.origin).applyQuaternion(box.invQuat);
+            if (Math.abs(this._locPt.y - box.maxY) < 0.45) this._ignoreSet.add(box.id);
+          }
           const hit = this.collision.sweepOrientedBody(v.position, this._delta, this._bodyHalf,
             v.mesh.quaternion, this._bodyRotation, this._ignoreSet, !!support.colliderId);
           v.position.copy(hit.position);
@@ -923,6 +959,9 @@ export class VehicleSystem {
           this.syncCollider(v);
         }
         v.frameVelocityTangent.set((v.position.x - prevX) * invDt, (v.position.y - prevY) * invDt, (v.position.z - prevZ) * invDt);
+        const wheelTravel = v.frameVelocityTangent.dot(v.forward) * dt;
+        if (trafficModel) trafficModel(v.damageState, wheelTravel, blocked);
+        else if (v.mesh.children[0].visible) this.wheelMotion.get(v)?.(wheelTravel);
       } else if (!v.asleep) {
         getUpAt(v.position, v.up);
         v.velocity.addScaledVector(v.up, -GAMEPLAY_CONFIG.physics.gravity * dt);

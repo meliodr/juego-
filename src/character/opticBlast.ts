@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { SurfaceType } from '../types';
 import { getProceduralTextures } from '../graphics/textures';
 
 /** Bounded, reusable ruby pressure beam. Presentation never decides damage. */
@@ -41,7 +42,7 @@ export class OpticBlastEffect {
     }));
     const ringGeo = new THREE.RingGeometry(0.94, 1, 32);
     const ringMat = new THREE.MeshBasicMaterial({ color: 0xff6b76, transparent: true,
-      opacity: 0.24, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
+      opacity: 0.16, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
       depthWrite: false, toneMapped: false });
     this.impactRing = new THREE.Mesh(ringGeo, ringMat.clone());
     for (let i = 0; i < 3; i++) {
@@ -56,7 +57,7 @@ export class OpticBlastEffect {
 
   public hide(): void { this.group.visible = false; this.light.intensity = 0; }
 
-  public update(start: THREE.Vector3, end: THREE.Vector3, contact: boolean, power: number, elapsed: number): void {
+  public update(start: THREE.Vector3, end: THREE.Vector3, contact: boolean, power: number, elapsed: number, surface: SurfaceType | null): void {
     this.group.visible = true;
     this.muzzlePosition.copy(start);
     this.endPosition.copy(end);
@@ -75,13 +76,17 @@ export class OpticBlastEffect {
     }
     this.muzzle.position.copy(start);
     this.muzzle.scale.set(0.23 + power * 0.2, 0.12 + power * 0.1, 1);
+    const impactColor=surface==='water'?0xc6e7ff:surface==='metal'?0xffc85e:surface==='wood'||surface==='grass'?0xff6e31:0xff7a6c;
+    this.impact.material.color.setHex(impactColor);
+    (this.impactRing.material as THREE.MeshBasicMaterial).color.setHex(impactColor);
+    this.light.color.setHex(impactColor);
     this.impact.visible = contact;
     this.impactRing.visible = contact;
     this.impact.position.copy(end).addScaledVector(this.direction, -0.06);
     this.impact.scale.setScalar(0.48 + power * 0.8);
     this.impactRing.position.copy(end).addScaledVector(this.direction, -0.09);
     this.impactRing.quaternion.setFromUnitVectors(this.normal, this.direction);
-    this.impactRing.scale.setScalar(0.3 + power * 0.4 + ((elapsed * 3) % 1) * 0.35);
+    this.impactRing.scale.setScalar(0.18 + power * 0.27 + ((elapsed * 3) % 1) * 0.24);
     for (let i = 0; i < this.pressureRings.length; i++) {
       const ring = this.pressureRings[i];
       const t = (elapsed * 2.6 + i / 3) % 1;

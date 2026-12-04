@@ -20,12 +20,12 @@ export const GAMEPLAY_CONFIG = {
     maxFlightAltitude: 760, // m: techo atmosférico sobre radio planetario
   },
   ground: {
-    walkSpeed: 3.6, // m/s: caminata lenta y precisa (Ctrl)
-    runSpeed: 9.6, // m/s: trote estándar en tierra
+    walkSpeed: 1.85, // m/s: marcha de calle (Ctrl)
+    runSpeed: 6.2, // m/s: carrera urbana
     sprintSpeed: 23.0, // m/s: carrera rápida (Shift)
-    groundAccelRate: 24.0, // 1/s: respuesta exponencial al acelerar en tierra
-    groundBrakeRate: 28.0, // 1/s: respuesta exponencial al soltar teclas y detenerse
-    groundReverseRate: 36.0, // 1/s: respuesta rápida al girar 180 grados sin deslizar
+    groundAccelRate: 8.0, // 1/s: se alcanza el 90% de velocidad en unos 0,29 s
+    groundBrakeRate: 15.0, // 1/s: distancia corta de apoyo al detenerse
+    groundReverseRate: 13.0, // 1/s: transferencia de peso antes de invertir la marcha
     airControlRate: 9.5, // 1/s: corrección de trayectoria durante el salto
     baseJumpVel: 18.6, // m/s: salto normal (~6.5 m de altura)
     superJumpMaxVel: 29.2, // m/s: supersalto máximo cargado (~16.1 m)
@@ -62,7 +62,9 @@ export const GAMEPLAY_CONFIG = {
       { level: 2 as const, zone: 'urbano' as const, label: 'Vuelo urbano', nominalMps: 34, actualMps: 34, fovBoost: 3, accel: 64 },
       { level: 3 as const, zone: 'viaje' as const, label: 'Viaje rápido', nominalMps: 85, actualMps: 84, fovBoost: 8, accel: 105 },
       { level: 4 as const, zone: 'viaje' as const, label: 'Crucero veloz', nominalMps: 155, actualMps: 145, fovBoost: 12, accel: 155 },
-      { level: 5 as const, zone: 'viaje' as const, label: 'Crucero máximo', nominalMps: 240, actualMps: 220, fovBoost: 16, accel: 220 },
+      { level: 5 as const, zone: 'viaje' as const, label: 'Crucero superior', nominalMps: 240, actualMps: 220, fovBoost: 16, accel: 220 },
+      { level: 6 as const, zone: 'viaje' as const, label: 'Vuelo sónico', nominalMps: 340, actualMps: 340, fovBoost: 20, accel: 255 },
+      { level: 7 as const, zone: 'viaje' as const, label: 'Vuelo supersónico', nominalMps: 485, actualMps: 485, fovBoost: 24, accel: 315 },
     ],
   },
   transitions: {
@@ -75,8 +77,8 @@ export const GAMEPLAY_CONFIG = {
     impactCancelFrac: 0.55, // fracción de recuperación tras la cual se permite moverse/saltar
   },
   camera: {
-    walkDist: 4.3, // m: encuadre cercano y estable caminando
-    runDist: 5.0, // m: distancia estándar al trotar
+    walkDist: 3.65, // m: encuadre a escala de calle
+    runDist: 4.35, // m: abre el plano durante la carrera
     sprintDist: 5.5, // m: distancia algo más abierta al esprintar
     combatDist: 5.3, // m: visibilidad clara de rivales cercanos
     urbanFlightDist: 6.0, // m: vuelo urbano entre edificios
@@ -86,9 +88,11 @@ export const GAMEPLAY_CONFIG = {
     carryPivotYBonus: 0.48, // m: elevación sutil del pivote para despejar objeto cargado
     carryShoulderX: 0.55, // m: desplazamiento lateral discreto con objeto sobre la cabeza
     aimShoulderX: 0.85, // m: desplazamiento lateral sobre el hombro al apuntar
+    groundShoulderX: 0.52, // m: abre la línea de visión hacia la acera
+    groundFovDeg: 55, // deg: perspectiva de exploración a pie
     baseFovDeg: 59, // deg: campo de visión base en exploración
     aimFovDeg: 50, // deg: FOV reducido al apuntar
-    maxFovDeg: 74, // deg: tope moderado de FOV en vuelo rápido
+    maxFovDeg: 84, // deg: tope moderado de FOV en vuelo rápido
     pullInRate: 44.0, // 1/s: acercamiento rápido al detectar obstáculo sólido
     pullOutRate: 4.8, // 1/s: recuperación suave al despejarse el campo de cámara
     cornerHysteresisM: 0.08, // m: histéresis anti-vibración en esquinas y pasajes estrechos
@@ -145,12 +149,14 @@ export const GAMEPLAY_CONFIG = {
     maxActiveSecondary: 1,
   },
   planet: {
-    radiusM: 1400, // m: radio del planeta (circunferencia ~8 796 m)
+    radiusM: 1850, // m: radio del planeta (circunferencia ~11 624 m)
     dayLengthSec: 720, // s: ciclo completo 24h (~30 s por hora de juego)
     detailedNpcRadiusM: 210, // m: radio de simulación peatonal completa
     detailedVehicleRadiusM: 340, // m: radio de simulación física detallada de vehículos
     streamLookAheadSec: 2.2, // s: anticipación predictiva de regiones en vuelo
-    streamLoadMarginRad: 0.42, // rad (~588 m): margen de precarga anticipada
-    streamUnloadMarginRad: 0.62, // rad (~868 m): histéresis de descarga limpia
+    streamLoadMarginRad: 0.32, // rad (~592 m): margen de precarga anticipada
+    streamUnloadMarginRad: 0.47, // rad (~870 m): histéresis de descarga limpia
   },
 };
+
+export type FlightSpeedLevel = typeof GAMEPLAY_CONFIG.flight.levels[number]['level'];

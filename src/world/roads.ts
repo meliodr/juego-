@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import type { RegionId } from '../types';
 import { CollisionWorld } from './collision';
-import { HIGHWAY_LINKS, PLANET_RADIUS, SEA_LEVEL, getPlanetElevation, getRegionDef } from './planet';
+import { HIGHWAY_LINKS, PLANET_RADIUS, SEA_LEVEL, getPlanetElevation, getRegionDef, placeOnSphere } from './planet';
 
 const STATION_STEP_M = 6;
 const ROAD_HALF_WIDTH_M = 7.5;
 const MAX_GRADE = 0.13;
 const DECK_CLEARANCE_M = 0.075;
 const ROAD_DEPTH_M = 0.34;
+export const CENTRAL_AVENUE = { endTileZ: 175, step: 35, depth: 36, width: 20, base: .04, thickness: .14 };
 
 export interface HighwayStation {
   center: THREE.Vector3;
@@ -26,6 +27,8 @@ export interface HighwayProfile {
 }
 
 export const PILOT_HIGHWAY = 'cumbre_alta_canon_oeste';
+const CITIES_WITH_AVENUES = new Set<RegionId>(['costa_ambar', 'altos_de_lumbre', 'villa_olivar', 'nova_austral']);
+const GATE_DISTANCE_M = 156;
 let profileCache: HighwayProfile[] | null = null;
 
 function offsetDirection(center: THREE.Vector3, side: THREE.Vector3, meters: number): THREE.Vector3 {
@@ -38,7 +41,72 @@ function localDirection(regionId: RegionId, x: number, z: number): THREE.Vector3
     .addScaledVector(frame.right, x).addScaledVector(frame.forward, z).normalize();
 }
 
-function centerline(from: RegionId, to: RegionId): THREE.Vector3[] {
+function centralAvenueEnd() {
+  const tile = CENTRAL_AVENUE, origin = new THREE.Vector3(), rotation = new THREE.Quaternion();
+  placeOnSphere(getRegionDef('central').frame, 0, tile.base + tile.thickness / 2, -tile.endTileZ, origin, rotation);
+  const edge = (x: number) => new THREE.Vector3(x, tile.thickness / 2, -tile.depth / 2).applyQuaternion(rotation).add(origin);
+  return { center: edge(0), left: edge(tile.width / 2), right: edge(-tile.width / 2) };
+}
+
+// Terminal tiles of the original towns, in the same local coordinates as worldBuilder.
+// The offsets are measured from each tile's centre to a clear opening in its edge.
+type Junction = { tile: [number, number], offset: [number, number], axis: [number, number], top: number };
+const OLD_JUNCTIONS: Record<string, Junction> = {
+  archipielago_este_costa_ambar: { tile: [0, 0], offset: [-4, 20], axis: [0, 1], top: .29 },
+  puerto_delta_costa_ambar: { tile: [70, 8], offset: [18, 0], axis: [1, 0], top: .46 },
+  canon_oeste_altos_de_lumbre: { tile: [0, 0], offset: [0, -20], axis: [0, -1], top: .29 },
+  vertice_norte_altos_de_lumbre: { tile: [-70, 0], offset: [-18, 0], axis: [-1, 0], top: .18 },
+  canon_oeste_villa_olivar: { tile: [0, 0], offset: [-20, 4], axis: [-1, 0], top: .29 },
+  bazar_alba_villa_olivar: { tile: [105, 0], offset: [18, 0], axis: [1, 0], top: .18 },
+  estacion_meridiana_nova_austral: { tile: [0, 105], offset: [9, -10], axis: [1, 0], top: .18 },
+  canon_oeste_nova_austral: { tile: [0, 0], offset: [-5, 20], axis: [0, 1], top: .29 },
+};
+
+function cityGate(id: RegionId, neighborId: RegionId, entering: boolean) {
+  const junction = OLD_JUNCTIONS[`${id}_${neighborId}`];
+  if (!junction && !CITIES_WITH_AVENUES.has(id)) return undefined;
+  const frame = getRegionDef(id).frame, neighbor = getRegionDef(neighborId).centerDir;
+  const east = neighbor.dot(frame.right), south = neighbor.dot(frame.forward);
+  const axisX = junction ? junction.axis[0] : Math.abs(east) > Math.abs(south) ? Math.sign(east) : 0;
+  const axisZ = junction ? junction.axis[1] : axisX === 0 ? Math.sign(south) : 0;
+  const side = entering ? -1 : 1;
+  const origin = new THREE.Vector3(), rotation = new THREE.Quaternion();
+  if (junction) placeOnSphere(frame, junction.tile[0], junction.top, junction.tile[1], origin, rotation);
+  const atEdge = (lateral: number) => {
+    const x = lateral * side * axisZ, z = -lateral * side * axisX, position = new THREE.Vector3();
+    if (junction) return position.set(junction.offset[0] + x, 0, junction.offset[1] + z).applyQuaternion(rotation).add(origin);
+    placeOnSphere(frame, GATE_DISTANCE_M * axisX + x, .15, GATE_DISTANCE_M * axisZ + z, position);
+    return position;
+  };
+  return { id, axisX, axisZ, frame, center: atEdge(0), left: atEdge(-ROAD_HALF_WIDTH_M), right: atEdge(ROAD_HALF_WIDTH_M) };
+}
+
+/** Approach along the city avenue, then gradually bend onto the great circle. */
+function connectGate(points: THREE.Vector3[], gate: NonNullable<ReturnType<typeof cityGate>>): THREE.Vector3[] {
+  const result = [gate.center.clone().normalize()];
+  const centerScale = PLANET_RADIUS / gate.center.dot(gate.frame.up);
+  const entryX = gate.center.dot(gate.frame.right) * centerScale;
+  const entryZ = gate.center.dot(gate.frame.forward) * centerScale;
+  for (const point of points) {
+    const radial = point.dot(gate.frame.up);
+    if (radial > .9) {
+      const x = PLANET_RADIUS * point.dot(gate.frame.right) / radial;
+      const z = PLANET_RADIUS * point.dot(gate.frame.forward) / radial;
+      const beyond = (x - entryX) * gate.axisX + (z - entryZ) * gate.axisZ;
+      if (beyond < 3) continue;
+      if (beyond < 154) {
+        const blend = THREE.MathUtils.smoothstep(beyond, 10, 154);
+        result.push(localDirection(gate.id, gate.axisX ? x : THREE.MathUtils.lerp(entryX, x, blend),
+          gate.axisZ ? z : THREE.MathUtils.lerp(entryZ, z, blend)));
+        continue;
+      }
+    }
+    result.push(point);
+  }
+  return result;
+}
+
+function centerline(from: RegionId, to: RegionId, avenueEnd?: THREE.Vector3): THREE.Vector3[] {
   const a = getRegionDef(from), b = getRegionDef(to);
   const spanRad = a.centerDir.angleTo(b.centerDir);
   const arc = (distance: number): THREE.Vector3 => {
@@ -48,10 +116,30 @@ function centerline(from: RegionId, to: RegionId): THREE.Vector3[] {
   };
   const length = spanRad * PLANET_RADIUS;
   const pilot = `${from}_${to}` === PILOT_HIGHWAY;
-  const start = Math.min(length * 0.29, pilot ? 192 : a.isCity ? 156 : 36);
-  const end = length - Math.min(length * 0.29, pilot ? 66 : b.isCity ? 156 : 36);
+  const joinedAvenues = CITIES_WITH_AVENUES.has(from) || CITIES_WITH_AVENUES.has(to);
+  const start = joinedAvenues ? 0 : Math.min(length * 0.29, pilot ? 192 : a.isCity ? 156 : 36);
+  const end = joinedAvenues ? length : length - Math.min(length * 0.29, pilot ? 66 : b.isCity ? 156 : 36);
   const steps = Math.max(3, Math.ceil((end - start) / (pilot ? 32 : STATION_STEP_M)));
   const points = Array.from({ length: steps + 1 }, (_, i) => arc(THREE.MathUtils.lerp(start, end, i / steps)));
+  if (avenueEnd) {
+    const frame = a.frame;
+    const localZ = (p: THREE.Vector3) => PLANET_RADIUS * p.dot(frame.forward) / p.dot(frame.up);
+    const endZ = localZ(avenueEnd);
+    const result = [avenueEnd.clone().normalize()];
+    for (const point of points) {
+      if (point.dot(frame.up) > .9) {
+        const z = localZ(point), beyond = endZ - z;
+        if (beyond < 3) continue;
+        if (beyond < 84) {
+          const x = PLANET_RADIUS * point.dot(frame.right) / point.dot(frame.up);
+          result.push(localDirection(from, x * THREE.MathUtils.smoothstep(beyond, 0, 84), z));
+          continue;
+        }
+      }
+      result.push(point);
+    }
+    return result;
+  }
   if (!pilot) return points;
 
   // The approach meets Cumbre Alta's asphalt before bending west beyond the houses.
@@ -65,7 +153,12 @@ function centerline(from: RegionId, to: RegionId): THREE.Vector3[] {
 }
 
 function buildProfile(from: RegionId, to: RegionId): HighwayProfile {
-  const directions = centerline(from, to);
+  const approach = from === 'central' && to === 'vertice_norte' ? centralAvenueEnd() : undefined;
+  const fromGate = cityGate(from, to, false), toGate = cityGate(to, from, true);
+  let directions = centerline(from, to, approach?.center);
+  if (fromGate) directions = connectGate(directions, fromGate);
+  if (toGate) directions = connectGate(directions.reverse(), toGate).reverse();
+  const startEdge = approach ?? fromGate, endIndex = directions.length - 1;
   const rights = directions.map((up, i) => up.clone().cross(
     directions[Math.min(i + 1, directions.length - 1)].clone().sub(directions[Math.max(i - 1, 0)])
   ).normalize());
@@ -73,6 +166,9 @@ function buildProfile(from: RegionId, to: RegionId): HighwayProfile {
   for (let i = 1; i < directions.length; i++) {
     distances.push(distances[i - 1] + directions[i].angleTo(directions[i - 1]) * PLANET_RADIUS);
   }
+  const widths = distances.map(distance => approach
+    ? THREE.MathUtils.lerp(CENTRAL_AVENUE.width / 2, ROAD_HALF_WIDTH_M, THREE.MathUtils.smoothstep(distance, 0, 42))
+    : ROAD_HALF_WIDTH_M);
   const crossSlopeFloor: number[] = [];
   const groundSamples: number[] = [];
   for (let i = 0; i < directions.length; i++) {
@@ -80,11 +176,13 @@ function buildProfile(from: RegionId, to: RegionId): HighwayProfile {
     groundSamples.push(getPlanetElevation(direction));
     let required = SEA_LEVEL + 2.8;
     for (let lane = -6; lane <= 6; lane++) {
-      const cross = offsetDirection(direction, side, lane * ROAD_HALF_WIDTH_M / 6);
+      const cross = offsetDirection(direction, side, lane * widths[i] / 6);
       required = Math.max(required, getPlanetElevation(cross) + DECK_CLEARANCE_M);
     }
     crossSlopeFloor.push(required);
   }
+  if (startEdge) crossSlopeFloor[0] = startEdge.center.length() - PLANET_RADIUS;
+  if (toGate) crossSlopeFloor[endIndex] = toGate.center.length() - PLANET_RADIUS;
 
   // Mid-strip checks catch terrain vertices between stations and across either lane.
   // Raising adjacent stations before limiting slope keeps the deck above the terrain.
@@ -98,8 +196,9 @@ function buildProfile(from: RegionId, to: RegionId): HighwayProfile {
       probe.lerpVectors(a, b, t).normalize();
       side.lerpVectors(rights[i], rights[i + 1], t).normalize();
       const predicted = THREE.MathUtils.lerp(crossSlopeFloor[i], crossSlopeFloor[i + 1], t);
+      const width = THREE.MathUtils.lerp(widths[i], widths[i + 1], t);
       for (let lane = -6; lane <= 6; lane++) {
-        const cross = offsetDirection(probe, side, lane * ROAD_HALF_WIDTH_M / 6);
+        const cross = offsetDirection(probe, side, lane * width / 6);
         correction = Math.max(correction, getPlanetElevation(cross) + DECK_CLEARANCE_M - predicted);
       }
     }
@@ -115,11 +214,12 @@ function buildProfile(from: RegionId, to: RegionId): HighwayProfile {
 
   const stations = directions.map((up, i) => {
     const center = up.clone().multiplyScalar(PLANET_RADIUS + crossSlopeFloor[i]);
+    const edge = i === 0 ? startEdge : i === endIndex ? toGate : undefined;
     const packedVertex = (point: THREE.Vector3): THREE.Vector3 => point.set(Math.fround(point.x), Math.fround(point.y), Math.fround(point.z));
     return {
-      center,
-      left: packedVertex(center.clone().addScaledVector(rights[i], -ROAD_HALF_WIDTH_M)),
-      right: packedVertex(center.clone().addScaledVector(rights[i], ROAD_HALF_WIDTH_M)),
+      center: edge?.center ?? center,
+      left: packedVertex(edge?.left ?? center.clone().addScaledVector(rights[i], -widths[i])),
+      right: packedVertex(edge?.right ?? center.clone().addScaledVector(rights[i], widths[i])),
       distanceM: distances[i],
       bridge: groundSamples[i] < SEA_LEVEL + 0.4 || crossSlopeFloor[i] - groundSamples[i] > 2.4,
     };

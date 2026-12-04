@@ -7,6 +7,7 @@ import * as THREE from 'three';
 const compiled = await build({
   stdin: { contents: `export { buildWorld } from './src/world/worldBuilder';
     export { buildCityDistricts } from './src/world/cityDistricts';
+    export { CENTRAL_LOW_BLOCKS, CENTRAL_SIDE_STREETS } from './src/world/centralSideStreets';
     export { CollisionWorld } from './src/world/collision';
     export { DestructibleSystem } from './src/world/destructibles';
     export { RegionManager } from './src/world/regionManager';
@@ -25,6 +26,7 @@ const { buildWorld, buildCityDistricts, CollisionWorld, DestructibleSystem, Regi
 // Canvas pixels are covered by browser captures. The geometry suite needs only drawing dimensions.
 const gradient = { addColorStop() {} };
 const context = new Proxy({}, { get: (_target, field) =>
+  field === 'createImageData' ? (w,h)=>({data:new Uint8ClampedArray(w*h*4)}) :
   field === 'createLinearGradient' || field === 'createRadialGradient' ? () => gradient : () => {} });
 globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: () => context }) };
 function makeScenario() {
@@ -69,8 +71,10 @@ for (const record of districts) {
     const wallId = landmark.wallColliderId ?? landmark.colliderId;
     const box = collision.getBoxById(wallId);
     assert(box, `Falta el colisionador activo ${wallId}`);
-    const side = fromBox(box, 0, 0, box.maxZ + 10);
-    const through = fromBox(box, 0, 0, box.minZ - 4).sub(side);
+    // The sweep starts at the feet. Place a pedestrian below the lintel when probing a doorway.
+    const feetY = landmark.wallColliderId ? box.minY + .12 : 0;
+    const side = fromBox(box, 0, feetY, box.maxZ + 10);
+    const through = fromBox(box, 0, feetY, box.minZ - 4).sub(side);
     const blocked = collision.sweepMove(side, through, .42, 1.8, undefined, false);
     const data = { name: landmark.name, heightM: landmark.height, id: landmark.colliderId,
       supportId: support.colliderId, visibleGapM: roof.distanceTo(visible.point),
@@ -120,12 +124,167 @@ const fullWorld = makeScenario();
 const vehicles = new VehicleSystem(scene, collision, fullWorld.vfx, destructibles);
 const npcs = new NpcSystem(scene, collision, vehicles, destructibles);
 const enemies = new EnemySystem(scene, collision, destructibles, fullWorld.vfx);
-buildWorld(regions, collision, destructibles, vehicles, npcs, enemies);
+const fullWorldRefs = buildWorld(regions, collision, destructibles, vehicles, npcs, enemies);
+const { interiors } = fullWorldRefs;
+destructibles.batchShellPanels();
 
 const stationary = new THREE.Vector3();
 const snapshot = id => destructibles.getCityDestructionSnapshot().structures.find(structure => structure.id === id);
 const centralFrame = regions.getRegion('central').def.frame;
 regions.updateStreaming(centralFrame.origin, stationary);
+const {CENTRAL_LOW_BLOCKS, CENTRAL_SIDE_STREETS} = mod.exports;
+let sideStreetChecks=0, lotChecks=0, highwayChecks=0;
+for (const street of CENTRAL_SIDE_STREETS) {
+  const across=street.x1-street.x0 > street.z1-street.z0;
+  const length=across ? street.x1-street.x0 : street.z1-street.z0;
+  for(let offset=.6; offset<length; offset+=.65) for (const lane of [-2.6,0,2.6]) {
+    const x=across ? street.x0+offset : (street.x0+street.x1)/2+lane;
+    const z=across ? (street.z0+street.z1)/2+lane : street.z0+offset;
+    const point=new THREE.Vector3();placeOnSphere(centralFrame,x,1,z,point);
+    const normal=point.clone().normalize(), support=collision.getSupportBelow(point,normal,.08,1);
+    assert(support.colliderId && support.surface==='asphalt', 'Calle sin asfalto '+JSON.stringify({street:street.name,x,z,support}));
+    const foot=support.point.clone().addScaledVector(normal,.065);
+    const travel=collision.sweepMove(foot, stationary,.37,1.75);
+    assert(!travel.hitSolid, 'Calle ocupada '+JSON.stringify({street:street.name,x,z,collider:travel.firstSolid?.colliderId}));
+    sideStreetChecks++;
+  }
+}
+for(const [name,x,z,width,depth] of CENTRAL_LOW_BLOCKS) {
+  const ownPrefix='col_central_barrio_'+name+'_';
+  const ownIds=new Set();
+  for(const item of destructibles.items.values()) {
+    if (!item.colliderId.startsWith(ownPrefix)) continue;
+    ownIds.add(item.colliderId);
+    for(const suffix of ['_balcony_0','_balcony_1','_balcony_2','_balcony_3','_canopy_0','_plant_0']) ownIds.add(item.colliderId+suffix);
+  }
+  for (let u=-width/2;u<=width/2;u+=1.65) for (let v=-depth/2;v<=depth/2;v+=1.65) {
+    const spot=new THREE.Vector3();
+    placeOnSphere(centralFrame,x+u,1.1,z+v,spot);
+    const hit=collision.sweepMove(spot,stationary,.3,1.6,ownIds);
+    assert(!hit.hitSolid, 'Solape con otro edificio '+JSON.stringify({name,x:x+u,z:z+v,collider:hit.firstSolid?.colliderId}));
+    lotChecks++;
+  }
+  for(const road of fullWorldRefs.highways) for(const station of road.stations) {
+    if (station.center.dot(centralFrame.up)<PLANET_RADIUS*.9) continue;
+    for (const edge of [station.left,station.center,station.right]) {
+      const px=PLANET_RADIUS*edge.dot(centralFrame.right)/edge.dot(centralFrame.up);
+      const pz=PLANET_RADIUS*edge.dot(centralFrame.forward)/edge.dot(centralFrame.up);
+      assert(Math.abs(px-x)>width/2+1 || Math.abs(pz-z)>depth/2+1,'Parcela sobre la carretera '+road.id);
+      highwayChecks++;
+    }
+  }
+}
+report.sideStreets={streets:CENTRAL_SIDE_STREETS.length,lots:CENTRAL_LOW_BLOCKS.length,sideStreetChecks,lotChecks,highwayChecks};
+// A flying hero can stand on a balcony. Its collider must disappear with the particular wall panel.
+const balconyPanel = 'central_pasaje_libreria_left_1_0';
+const slabId = 'col_' + balconyPanel + '_balcony_0';
+const railId = 'col_' + balconyPanel + '_balcony_1';
+const slab = collision.getBoxById(slabId);
+assert(slab && collision.getBoxById(railId), 'Falta el balcón de la librería');
+const vertical = new THREE.Vector3(0,1,0).applyQuaternion(slab.quat);
+const feet = slab.origin.clone().addScaledVector(vertical,slab.maxY + .09);
+assert.equal(collision.getSupportBelow(feet,vertical,.15,.16).colliderId,slabId);
+const railing = collision.getBoxById(railId);
+const balconyDamage = destructibles.applyImpactDamage({ source:'player', pos:railing.origin, dir:vertical, radius:.3,
+  force:150, speed:72, attackId:'balcony-regression' }, railId);
+assert.equal(balconyDamage,1);
+assert(destructibles.items.get(balconyPanel).broken);
+assert(!collision.getBoxById(slabId) && !collision.getBoxById(railId));
+destructibles.applySavedState([balconyPanel],[]);
+assert(!collision.getBoxById(slabId));
+destructibles.restoreAll();
+assert(collision.getBoxById(slabId));
+regions.updateStreaming(regions.getRegion('bazar_alba').def.frame.origin,stationary);
+assert(!collision.getBoxById(slabId));
+regions.updateStreaming(centralFrame.origin, stationary);
+assert(collision.getBoxById(slabId));
+report.balcony = {panel:balconyPanel, landing:slabId, impact:balconyDamage, saved:true, restored:true, streamed:true};
+report.expansionBreaches = [];
+for(const area of fullWorldRefs.urbanExpansion.filter(area=>area.regionId!=='central')) {
+  regions.updateStreaming(regions.getRegion(area.regionId).def.frame.origin,stationary);
+  const lot=area.buildings.find(b=>b.roof.colliderId.startsWith('col_'+area.regionId+'_manzana_'));
+  assert(lot,'Falta la parcela de fachada rompible en '+area.regionId);
+  const panel=destructibles.items.get(lot.id+'_front_0_0');
+  const neighbor=destructibles.items.get(lot.id+'_front_0_1');
+  const up=new THREE.Vector3(0,1,0).applyQuaternion(panel.baseQuat);
+  const inward=new THREE.Vector3(0,0,1).applyQuaternion(panel.baseQuat);
+  const foot=panel.position.clone().addScaledVector(up,3.5+.12-panel.halfExtents.y).addScaledVector(inward,-2.0);
+  const delta=inward.clone().multiplyScalar(5);
+  const roofPoint=new THREE.Vector3(...lot.roof.position), roofUp=roofPoint.clone().normalize();
+  const roof=collision.getSupportBelow(roofPoint.clone().addScaledVector(roofUp,.12),roofUp,.2,.25);
+  assert.equal(roof.colliderId,lot.roof.colliderId,'La azotea declarada debe ser transitable');
+  const before=collision.sweepMove(foot,delta,.38,1.8);
+  assert.equal(before.firstSolid?.colliderId,panel.colliderId,'El exterior debe bloquear antes del impacto');
+  const fragments=new Set();
+  const force={source:'player',pos:before.firstSolid.point,dir:inward,radius:.35,force:160,speed:70,attackId:'test_'+lot.id};
+  assert.equal(destructibles.applyImpactDamage(force,panel.colliderId,fragments),1);
+  const after=collision.sweepMove(foot,delta,.38,1.8,fragments);
+  const through=after.position.distanceTo(foot);
+  assert(!after.hitSolid && through>4.9,'Quedó un volumen dentro de la brecha de '+lot.id);
+  assert(!neighbor.broken && collision.getBoxById(neighbor.colliderId));
+  assert.equal(destructibles.getShellPanelForQa(neighbor.id)?.rendered,true);
+  destructibles.applySavedState([panel.id],[]);
+  assert(!collision.getBoxById(panel.colliderId) && collision.getBoxById(neighbor.colliderId));
+  destructibles.restoreAll();
+  assert.equal(collision.sweepMove(foot,delta,.38,1.8).firstSolid?.colliderId,panel.colliderId);
+  report.expansionBreaches.push({region:area.regionId,lot:lot.id,roof:roof.colliderId,
+    blockedBefore:panel.colliderId,throughMeters:through,neighbor:neighbor.id,saved:true,restored:true});
+}
+assert.equal(report.expansionBreaches.length,4);
+regions.updateStreaming(centralFrame.origin,stationary);
+report.towerPassages = [];
+for (const tower of districts[0].landmarks) {
+  const front = Array.from(destructibles.items.values()).find(item =>
+    item.id.endsWith(`_${tower.id}_tier_1_front_1_1`));
+  assert(front, tower.name);
+  const back = destructibles.items.get(front.id.replace('_front_', '_back_'));
+  const direction = back.position.clone().sub(front.position).normalize();
+  const start = front.position.clone().addScaledVector(direction, -2);
+  const travel = back.position.clone().sub(start).addScaledVector(direction, 2);
+  const traverse = () => {
+    interiors.update(start);
+    return collision.sweepMove(start, travel, .48, 1.8, undefined, false);
+  };
+  const paneRay = new THREE.Raycaster(start, direction, 0, travel.length());
+  const glazedMeshes = [];
+  scene.traverse(object => {
+    if (object.isInstancedMesh && object.name.startsWith(`central/${front.cityStructureId}/`)) glazedMeshes.push(object);
+  });
+  assert.equal(glazedMeshes.length, 1);
+  scene.updateMatrixWorld(true);
+  assert(paneRay.intersectObjects(glazedMeshes).length > 0);
+  for (const item of [front, back]) {
+    assert.equal(traverse().firstSolid?.colliderId, item.colliderId, tower.name);
+    const hits = destructibles.applyImpactDamage({ source: 'player', pos: item.position, dir: direction,
+      speed: 100, force: 180, radius: .75, attackId: `traverse_${item.id}` }, item.colliderId);
+    assert.equal(hits, 1);
+    assert.equal(destructibles.getShellPanelForQa(item.id).rendered, false);
+  }
+  assert.equal(paneRay.intersectObjects(glazedMeshes).length, 0, tower.name);
+  assert.equal(traverse().hitSolid, false, tower.name);
+  assert(interiors.snapshot().visible.includes(`interior_${tower.id}_tier_1_1`), tower.name);
+  assert(interiors.snapshot().colliders > 0);
+  destructibles.update(1 / 60);
+  const chips = scene.getObjectByName('Esquirlas de impacto');
+  assert(chips.isInstancedMesh && chips.count === 24);
+  assert.equal(glazedMeshes[0].children.find(child => child.name === 'Vidrio en los bordes de la brecha')?.count, 2);
+  const throughM = travel.length();
+  assert(throughM > 15);
+  const saved = destructibles.getBrokenIds();
+  assert.deepEqual(new Set(saved), new Set([front.id, back.id]));
+  regions.updateStreaming(centralFrame.origin.clone().negate(), stationary);
+  interiors.update(centralFrame.origin.clone().negate());
+  assert.equal(interiors.snapshot().colliders, 0);
+  assert.equal(destructibles.getShellPanelForQa(front.id).loaded, false);
+  regions.updateStreaming(centralFrame.origin, stationary);
+  destructibles.applySavedState(saved, []);
+  assert.equal(traverse().hitSolid, false);
+  destructibles.restoreZone('central');
+  assert.equal(traverse().firstSolid?.colliderId, front.colliderId);
+  assert.equal(destructibles.getShellPanelForQa(front.id).rendered, true);
+  assert(!chips.visible);
+  report.towerPassages.push({ tower: tower.name, throughM, entry: front.id, exit: back.id, reloadAndRestore: true });
+}
 let centralApproachSamples = 0;
 for (const x of [-8, 0, 8]) for (let z = -196; z <= -162; z += .5) {
   const point = new THREE.Vector3();

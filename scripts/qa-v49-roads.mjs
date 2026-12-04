@@ -7,7 +7,7 @@ import * as THREE from 'three';
 const artifact = await build({
   stdin: { contents: `export * from './src/world/roads';
     export { CollisionWorld } from './src/world/collision';
-    export { PLANET_RADIUS, getPlanetElevation } from './src/world/planet';`, resolveDir: process.cwd(), loader: 'ts' },
+    export { PLANET_RADIUS, getPlanetElevation, getRegionDef, placeOnSphere } from './src/world/planet';`, resolveDir: process.cwd(), loader: 'ts' },
   bundle: true, platform: 'node', format: 'cjs', external: ['three'], write: false,
 });
 const mod = { exports: {} };
@@ -20,6 +20,16 @@ const roads = buildHighways(world, collision, material, material);
 const roadTags = new Set(['road']);
 
 const result = { links: roads.length, samples: 0, profiles: [] };
+const centralFrame = mod.exports.getRegionDef('central').frame;
+const cityExit = roads.find(road => road.id === 'central_vertice_norte');
+for (const z of [-194, -197, -203]) {
+  for (const x of [-6, 0, 6]) {
+    const point = new THREE.Vector3();
+    mod.exports.placeOnSphere(centralFrame, x, .45, z, point);
+    const support = collision.getSupportBelow(point, point.clone().normalize(), .25, .7, null, roadTags);
+    assert(support.colliderId?.startsWith('hwy_' + cityExit.id), `Salida norte sin carretera en x=${x}, z=${z}`);
+  }
+}
 for (const road of roads) {
   const geometry = makeHighwayGeometry(road);
   const vertices = geometry.getAttribute('position');

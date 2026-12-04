@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { chromium } from 'playwright-core';
 
-const origin = process.argv[2] ?? 'http://127.0.0.1:4190';
+const origin = process.argv[2] ?? 'http://127.0.0.1:4197';
 const folder = 'output/release-qa/workshops';
 fs.mkdirSync(folder, {recursive:true});
 const report = { origin, patio: null, talleres: null, errors:[], verified:false };

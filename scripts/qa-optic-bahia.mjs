@@ -13,9 +13,29 @@ try {
 await page.goto('http://127.0.0.1:4175/');await page.waitForFunction(()=>window.__IMPACT_DEMO__);
 await page.evaluate(()=>{window.__IMPACT_DEMO__.startSandbox();window.__IMPACT_DEMO__.toggleMap(true);});
 for(const kind of ['prop','crate','vehicle']) await test(`Swept ${kind} damages robot once per throw`,async()=>{
+ // Entering the arena clears enemies, but a crate thrown in another case can
+ // still be moving. Start each launch in a fresh physical world.
+ await page.reload();
+ await page.waitForFunction(()=>window.__IMPACT_DEMO__);
  await arena();
- const d=await page.evaluate(kind=>{const q=window.__IMPACT_DEMO__;const id=q.spawnCombatTargetForQa('robot_heavy',14);const before=q.getCombatTargets().find(e=>e.id===id);const attack=q.launchProjectileForQa(kind,70);q.stepDeterministicForQa(15);return {before,after:q.getCombatTargets().find(e=>e.id===id),attack};},kind);
- assert(d.attack);assert(d.after.hp<d.before.hp,'Projectile did not damage robot');assert(d.after.hp>=d.before.hp-82,'Same projectile applied repeated damage');return d;
+ const d=await page.evaluate(kind=>{
+   const q=window.__IMPACT_DEMO__;
+   const id=q.spawnCombatTargetForQa('robot_heavy',14);
+   const target=()=>q.getCombatTargets().find(e=>e.id===id);
+   const before=target(), attack=q.launchProjectileForQa(kind,70), hits=[];
+   let health=before.hp;
+   for(let step=1;step<=15;step++){
+     q.stepDeterministicForQa(1);
+     const next=target().hp;
+     if(next<health)hits.push({step,damage:health-next});
+     health=next;
+   }
+   return {before,after:target(),attack,hits};
+ },kind);
+ assert(d.attack);assert(d.after.hp<d.before.hp,'Projectile did not damage robot');
+ assert(d.after.hp>=d.before.hp-82,'Same projectile applied repeated damage');
+ assert.equal(d.hits.length,1,`Expected one damaging contact: ${JSON.stringify(d.hits)}`);
+ return d;
 });
 await test('Thrown prop damages building section',async()=>{const d=await page.evaluate(()=>{const q=window.__IMPACT_DEMO__;q.restoreAllWorld();const id=q.launchPropAtBuildingForQa();q.stepDeterministicForQa(35);return {id,section:q.getBuildingSections().find(s=>s.id===id)};});assert(d.id);assert(d.section.broken);return d;});
 await test('Wall blocks thrown crate damage',async()=>{

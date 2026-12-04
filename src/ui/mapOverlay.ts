@@ -15,6 +15,10 @@ export const CITY_MAP_TYPES: Record<CityId, string> = {
   vertice_norte: 'Tecnológica',
   bazar_alba: 'Comercial',
   estacion_meridiana: 'Logística',
+  costa_ambar: 'Costera',
+  altos_de_lumbre: 'Torres y terrazas',
+  villa_olivar: 'Residencial',
+  nova_austral: 'Industrial austral',
   zona_pruebas: 'Experimental',
 };
 
@@ -89,6 +93,24 @@ function drawCityGlyph(ctx: CanvasRenderingContext2D, cityId: CityId, x: number,
     case 'estacion_meridiana':
       ctx.moveTo(1, -6); ctx.lineTo(-5, 1); ctx.lineTo(-1, 1); ctx.lineTo(-2, 6);
       ctx.lineTo(5, -1); ctx.lineTo(1, -1); ctx.closePath();
+      break;
+    case 'costa_ambar':
+      ctx.moveTo(-5, 3); ctx.lineTo(2, -6); ctx.lineTo(2, 3); ctx.closePath();
+      ctx.moveTo(-7, 5); ctx.quadraticCurveTo(-4, 7, -1, 5); ctx.quadraticCurveTo(2, 7, 6, 5);
+      break;
+    case 'altos_de_lumbre':
+      ctx.moveTo(-6, 6); ctx.lineTo(-6, 1); ctx.lineTo(-3, 1); ctx.lineTo(-3, -3);
+      ctx.lineTo(0, -3); ctx.lineTo(0, -6); ctx.lineTo(3, -6); ctx.lineTo(3, 1);
+      ctx.lineTo(6, 1); ctx.lineTo(6, 6); ctx.closePath();
+      break;
+    case 'villa_olivar':
+      ctx.moveTo(-6, 4); ctx.quadraticCurveTo(-4, -5, 6, -5); ctx.quadraticCurveTo(5, 5, -6, 4);
+      ctx.moveTo(-6, 6); ctx.lineTo(3, -2);
+      break;
+    case 'nova_austral':
+      ctx.moveTo(-6, 6); ctx.lineTo(-6, 0); ctx.lineTo(-3, -3); ctx.lineTo(0, 0);
+      ctx.lineTo(3, -3); ctx.lineTo(6, 0); ctx.lineTo(6, 6); ctx.closePath();
+      ctx.moveTo(-3, 3); ctx.lineTo(3, 3);
       break;
     case 'zona_pruebas':
       ctx.arc(0, 0, 4, 0, Math.PI * 2);
@@ -194,7 +216,7 @@ function getDistrictLandmarks(cityId: CityId): THREE.Vector3[] {
 }
 
 /** Camera-relative radar, using the same roads, footprints and terrain as the level. */
-export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot): void {
+export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot, cityLandmark?: THREE.Vector3): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const w = canvas.width, h = canvas.height, cx = w * 0.5, cy = h * 0.5;
@@ -249,7 +271,7 @@ export function drawMinimap(canvas: HTMLCanvasElement, snap: HudSnapshot): void 
   }
 
   if (currentCity) {
-    const cityGeometry = getDistrictLandmarks(currentCity.id);
+    const cityGeometry = cityLandmark ? [cityLandmark] : getDistrictLandmarks(currentCity.id);
     for (const point of cityGeometry) {
       miniDir.subVectors(point, miniOrigin);
       const x = cx + miniDir.dot(miniRight) * scale;

@@ -43,7 +43,9 @@ export class StreetLighting {
 
     const spots = { value: this.lamps.map(lamp => lamp.spot) };
     for (const material of avenueMaterials) {
-      material.onBeforeCompile = shader => {
+      const surfaceShader = material.onBeforeCompile.bind(material);
+      material.onBeforeCompile = (shader, renderer) => {
+        surfaceShader(shader, renderer);
         shader.uniforms.uAvenueNight = this.night;
         shader.uniforms.uAvenueLamps = spots;
         shader.vertexShader = 'varying vec3 vAvenueWorld;\n' + shader.vertexShader;

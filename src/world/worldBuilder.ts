@@ -1,17 +1,30 @@
 import * as THREE from 'three';
+import { addInteriorFloors } from './interiorFloors';
+import { addTreeGrates } from './treeGrates';
+import { addCentralSideStreets, CENTRAL_LOW_BLOCKS } from './centralSideStreets';
+import { fitStreetBay } from '../graphics/streetBay';
+import { avenuePavement } from '../graphics/avenuePavement';
+import { makeFrontage, type FrontageStyle } from '../graphics/frontage';
 import { getProceduralTextures } from '../graphics/textures';
 import { CityId, ColliderTag, RegionId, SurfaceType } from '../types';
 import { CollisionWorld } from './collision';
 import { DestructibleSystem } from './destructibles';
 import { RegionManager } from './regionManager';
+import { buildColossusSites } from './colossusSites';
 import { addArenaGenerator } from './portableGenerator';
 import { MapYard } from './mapYard';
+import { addHarborFreighter } from './harborFreighter';
 import { buildCityDistricts, type CityDistrictReport } from './cityDistricts';
+import { BuildingInteriors } from './buildingInteriors';
 import { addCityStreetLife } from './cityStreetLife';
+import { buildRockLandmarks } from './rockLandmarks';
+import { buildUrbanExpansion, EXPANSION_CITY_IDS, type UrbanExpansionReport } from './urbanExpansion';
+import { LaserCutBuildings } from './laserCutBuildings';
+import { neighborhoodVehicle } from '../graphics/trafficFleet';
 import { VehicleSystem } from '../gameplay/vehicles';
 import { NpcSystem } from '../gameplay/npcSystem';
 import { EnemySystem } from '../gameplay/enemies';
-import { buildHighways, PILOT_HIGHWAY } from './roads';
+import { buildHighways, CENTRAL_AVENUE, PILOT_HIGHWAY } from './roads';
 import type { HighwayProfile } from './roads';
 import {
   PLANET_REGIONS,
@@ -39,6 +52,9 @@ export interface WorldRefs {
   workshopYard: MapYard;
   highways: HighwayProfile[];
   cityDistricts: CityDistrictReport[];
+  interiors: BuildingInteriors;
+  urbanExpansion: UrbanExpansionReport[];
+  laserCuts: LaserCutBuildings;
   centralAvenueMaterials: readonly THREE.MeshStandardMaterial[];
 }
 
@@ -61,13 +77,13 @@ export function buildWorld(
   const matMarketWarm = new THREE.MeshStandardMaterial({ color: 0xd99b4e, roughness: 0.72 });
   const matAsphalt = new THREE.MeshStandardMaterial({ map: tex.asphaltRoad, roughness: 0.9 });
   const matSidewalk = new THREE.MeshStandardMaterial({ color: 0xc2beb6, roughness: 0.88 });
-  const centralAsphalt = matAsphalt.clone();
-  const centralSidewalk = new THREE.MeshStandardMaterial({ color: 0xc9c3b7, map: tex.asphaltSidewalk, roughness: .9 });
+  const pavement = avenuePavement();
   const matHazard = new THREE.MeshStandardMaterial({ map: tex.hazardPad, roughness: 0.7 });
   const matCraneYellow = new THREE.MeshStandardMaterial({ color: 0xd99b26, roughness: 0.5 });
   const matRustSteel = new THREE.MeshStandardMaterial({ color: 0x56606b, roughness: 0.48, metalness: 0.55 });
 
   let colSeq = 0;
+  const frontages = new Map<string, ReturnType<typeof makeFrontage>>();
 
   const makeRegionHelper = (regionId: RegionId) => {
     const reg: RegionDef = getRegionDef(regionId);
@@ -129,32 +145,76 @@ export function buildWorld(
       h: number,
       mat: THREE.Material,
       baseOffset = 0,
-      id?: string
+      id?: string,
+      frontageStyle?: FrontageStyle,
+      entranceSide: 1|-1 = lx>0 ? -1 : 1
     ) => {
       // Hollow shell: every section participates in the existing damage/save/streaming system.
       const buildingId = id ?? `${regionId}_shell_${++colSeq}`;
       const nx = Math.max(1, Math.ceil(w / 9)), nz = Math.max(1, Math.ceil(d / 9));
       const ny = Math.max(1, Math.ceil((h + 3.5) / 7));
-      const dx = w / nx, dz = d / nz, dy = (h + 3.5) / ny;
+      const dx = w / nx, dz = d / nz;
+      const hasShopBays = id?.startsWith('central_pasaje') ?? false;
+      const streetRow = hasShopBays ? 7.45 : id?.startsWith('central_barrio_') || id?.includes('_manzana_') ? 6.82 : (h + 3.5) / ny;
+      const upperRow = ny > 1 ? (h + 3.5 - streetRow) / (ny - 1) : streetRow;
       const base = baseOffset - 3.5;
-      const panel = (suffix: string, x: number, y: number, z: number, pw: number, ph: number, pd: number) =>
+      const style = frontageStyle ?? (mat === matTerracotta ? 'terracotta' : mat === matConcreteLight ? 'limestone' :
+        mat === matConcreteWarm ? 'brick' : mat === matGlassBlue || mat === matGlassTeal ? 'slate' : undefined);
+      const finishKey = style + '/' + streetRow.toFixed(3);
+      let frontage = frontages.get(finishKey);
+      if (style && !frontage) {
+        frontage = makeFrontage(style, streetRow);
+        frontages.set(finishKey, frontage);
+      }
+      const panel = (suffix: string, x: number, y: number, z: number, pw: number, ph: number, pd: number, faceMaterial = mat) =>
         destructibles.addWallModuleOnFrame(f, regionId, `${buildingId}_${suffix}`, reg.cityId,
-          x, y, z, pw, ph, pd, 0xd8cfc2, 'reinforced_concrete', mat);
+          x, y, z, pw, ph, pd, 0xd8cfc2, 'reinforced_concrete', faceMaterial);
       for (let row=0; row<ny; row++) {
-        const y = base + row*dy;
+        const dy = row === 0 ? streetRow : upperRow;
+        const y = row === 0 ? base : base + streetRow + (row - 1) * upperRow;
+        const facade = (column: number, total: number, entrySide: boolean) => {
+          if (!frontage) return mat;
+          if (row > 0) return frontage.upper;
+          if (regionId === 'nova_austral' && id?.includes('_manzana_')) return mat;
+          if (!frontageStyle && regionId !== 'central') return mat;
+          return entrySide && column === Math.floor(total / 2) ? frontage.door : frontage.display;
+        };
         for (let col=0; col<nx; col++) {
           const x = lx-w/2+(col+0.5)*dx;
-          panel(`front_${row}_${col}`,x,y,lz-d/2,dx,dy,0.65);
-          panel(`back_${row}_${col}`,x,y,lz+d/2,dx,dy,0.65);
+          panel(`front_${row}_${col}`,x,y,lz-d/2,dx,dy,0.65,facade(col,nx,false));
+          panel(`back_${row}_${col}`,x,y,lz+d/2,dx,dy,0.65,facade(col,nx,false));
         }
         for (let col=0; col<nz; col++) {
           const z = lz-d/2+(col+0.5)*dz;
-          panel(`left_${row}_${col}`,lx-w/2,y,z,0.65,dy,dz);
-          panel(`right_${row}_${col}`,lx+w/2,y,z,0.65,dy,dz);
+          panel(`left_${row}_${col}`,lx-w/2,y,z,0.65,dy,dz,facade(col,nz,entranceSide===-1));
+          panel(`right_${row}_${col}`,lx+w/2,y,z,0.65,dy,dz,facade(col,nz,entranceSide===1));
+          const side = entranceSide;
+          const faceId = `${buildingId}_${side < 0 ? 'left' : 'right'}_${row}_${col}`;
+          const item = destructibles.items.get(faceId)!;
+          const yaw = side * Math.PI / 2;
+          if (frontageStyle && row === 0 && (hasShopBays || col === Math.floor(nz/2))) {
+            destructibles.facadeFittings.attach('canopy',item,yaw,3.5 + 2.94 - dy/2,.56,Math.min(1.4,dz/3.9));
+          }
+          if (frontage && row > 0 && (style === 'terracotta' || frontageStyle || regionId === 'cumbre_alta') &&
+              (hasShopBays || (row+col)%2 === 0)) {
+            destructibles.facadeFittings.attach('balcony',item,yaw,dy * (-.5 + 35/384),.325,Math.min(1.24,dz/6));
+          }
+          if (frontage && row === 0 && hasShopBays) {
+            fitStreetBay(item.mesh, dz, dy, .65, side, col === Math.floor(nz / 2));
+          }
         }
       }
       for (let x=0; x<nx; x++) for (let z=0; z<nz; z++)
-        panel(`roof_${x}_${z}`,lx-w/2+(x+0.5)*dx,baseOffset+h-0.5,lz-d/2+(z+0.5)*dz,dx,0.5,dz);
+        panel(`roof_${x}_${z}`,lx-w/2+(x+0.5)*dx,baseOffset+h-0.5,lz-d/2+(z+0.5)*dz,dx,0.5,dz,frontage?.cap ?? mat);
+      if (frontage && nx > 1 && nz > 1) {
+        for (let z=0;z<nz;z+=Math.max(1,nz-1)) {
+          const roof = destructibles.items.get(`${buildingId}_roof_0_${z}`)!;
+          destructibles.facadeFittings.attach('plant',roof,0,.25,0);
+        }
+      }
+      if (buildingId === 'torre_norte' || hasShopBays) {
+        addInteriorFloors(destructibles,reg,buildingId,lx,baseOffset,lz,w,d,h,matConcreteWarm);
+      }
       const center = new THREE.Vector3();
       placeOnSphere(f,lx,baseOffset+h/2,lz,center);
       return center;
@@ -176,20 +236,49 @@ export function buildWorld(
     const rS = `${cityId}_rs`;
     const rW = `${cityId}_rw`;
     const rC = `${cityId}_rc`;
-    vehicles.addRoadNodeOnFrame(f, regionId, cityId, rN, 0, 0.25, -span, `${cityId}_ix_n`);
-    vehicles.addRoadNodeOnFrame(f, regionId, cityId, rE, span, 0.25, 0, `${cityId}_ix_e`);
-    vehicles.addRoadNodeOnFrame(f, regionId, cityId, rS, 0, 0.25, span, `${cityId}_ix_s`);
-    vehicles.addRoadNodeOnFrame(f, regionId, cityId, rW, -span, 0.25, 0, `${cityId}_ix_w`);
-    vehicles.addRoadNodeOnFrame(f, regionId, cityId, rC, 0, 0.25, 0, `${cityId}_ix_c`);
+    if (cityId === 'central') {
+      // Two distinct lanes and curbside turning arcs, both inside the 20 m boulevard.
+      const lane: Array<[string, number, number]> = [
+        [rC, 3.3, -30], ['cen_east_through', 3.3, 34], [rS, 3.3, 93], ['cen_south_tip', 2.4, 97],
+        ['cen_south_apex', 0, 99], ['cen_south_return', -2.5, 97], ['cen_south_turn', -3.3, 92],
+        [rW, -3.3, 26], [rN, -3.3, -90], ['cen_north_tip', -2.4, -94],
+        ['cen_north_apex', 0, -96], ['cen_north_return', 2.5, -94], ['cen_north_merge', 3.3, -90],
+      ];
+      for (const [id, x, z] of lane) vehicles.addRoadNodeOnFrame(f, regionId, cityId, id, x, 0.25, z);
+      lane.forEach(([id], index) => vehicles.connectRoad(id, lane[(index + 1) % lane.length][0]));
+      const deliveryBay = vehicles.addRoadNodeOnFrame(f, regionId, cityId, rE, 7.9, .25, 63);
+      deliveryBay.parking = true;
+      vehicles.connectRoad('cen_east_through', rE);
+      vehicles.connectRoad(rE, rS);
+    } else {
+      vehicles.addRoadNodeOnFrame(f, regionId, cityId, rN, 0, 0.25, -span, `${cityId}_ix_n`);
+      vehicles.addRoadNodeOnFrame(f, regionId, cityId, rE, span, 0.25, 0, `${cityId}_ix_e`);
+      vehicles.addRoadNodeOnFrame(f, regionId, cityId, rS, 0, 0.25, span, `${cityId}_ix_s`);
+      vehicles.addRoadNodeOnFrame(f, regionId, cityId, rW, -span, 0.25, 0, `${cityId}_ix_w`);
+      vehicles.addRoadNodeOnFrame(f, regionId, cityId, rC, 0, 0.25, 0, `${cityId}_ix_c`);
 
-    vehicles.connectRoad(rN, rE, true);
-    vehicles.connectRoad(rE, rS, true);
-    vehicles.connectRoad(rS, rW, true);
-    vehicles.connectRoad(rW, rN, true);
-    vehicles.connectRoad(rN, rC, true);
-    vehicles.connectRoad(rC, rS, true);
-    vehicles.connectRoad(rW, rC, true);
-    vehicles.connectRoad(rC, rE, true);
+      if (EXPANSION_CITY_IDS.some(id => id === cityId)) {
+        // At the new cities the loop follows the four built sides of the block.
+        const rim = [rN, rE, rS, rW];
+        const corners = [[span, -span], [span, span], [-span, span], [-span, -span]];
+        corners.forEach(([x, z], index) => {
+          const corner = cityId + '_esquina_' + index;
+          vehicles.addRoadNodeOnFrame(f, regionId, cityId, corner, x, .25, z);
+          vehicles.connectRoad(rim[index], corner, true);
+          vehicles.connectRoad(corner, rim[(index + 1) % 4], true);
+        });
+      } else {
+        vehicles.connectRoad(rN, rE, true);
+        vehicles.connectRoad(rE, rS, true);
+        vehicles.connectRoad(rS, rW, true);
+        vehicles.connectRoad(rW, rN, true);
+      }
+      vehicles.connectRoad(rN, rC, true);
+      vehicles.connectRoad(rC, rS, true);
+      vehicles.connectRoad(rW, rC, true);
+      vehicles.connectRoad(rC, rE, true);
+
+    }
 
     // Pedestrian sidewalk network with 2 distinct routes between districts so obstacle rerouting always works!
     const hHome = `${cityId}_nav_home`;
@@ -245,16 +334,31 @@ export function buildWorld(
   // ============================================================================
   {
     const h = makeRegionHelper('central');
-    // Curved Avenue & Sidewalks tiled in 35m strips so roads conform smoothly to globe
-    for (let z = -175; z <= 175; z += 35) {
-      h.addBox({ lx: 0, lyOffset: 0.04, lz: z, w: 20, h: 0.14, d: 36, mat: centralAsphalt, surface: 'asphalt', tag: 'road' });
-      h.addBox({ lx: -17, lyOffset: 0.04, lz: z, w: 12, h: 0.24, d: 36, mat: centralSidewalk, surface: 'concrete', tag: 'road' });
-      h.addBox({ lx: 17, lyOffset: 0.04, lz: z, w: 12, h: 0.24, d: 36, mat: centralSidewalk, surface: 'concrete', tag: 'road' });
+    const avenue = CENTRAL_AVENUE;
+    for (let z = -avenue.endTileZ; z <= avenue.endTileZ; z += avenue.step) {
+      h.addBox({ lx: 0, lyOffset: avenue.base, lz: z, w: avenue.width, h: avenue.thickness, d: avenue.depth, mat: pavement.lanes(z, true), surface: 'asphalt', tag: 'road' });
+      // At junctions, break each sidewalk tile at the two kerbs of the cross street.
+      const cuts = [z - 18, ...[-59, -41, 41, 59].filter(edge => Math.abs(edge - z) < 18), z + 18];
+      for (const side of [-1, 1]) {
+        for (let part = 1; part < cuts.length; part++) {
+          const at = (cuts[part - 1] + cuts[part]) / 2;
+          const junction = Math.abs(Math.abs(at) - 50) < 9;
+          // Preserve the original autogenerated ID sequence for older world saves.
+          const id = part === 1 ? undefined : `central_b_acera_${side}_${z}_${part}`;
+          h.addBox({ id, lx: side * 16.5, lyOffset: .04, lz: at, w: 13.15, h: junction ? .14 : .24,
+            d: cuts[part] - cuts[part-1] + .05, localYaw: side < 0 ? Math.PI : 0,
+            mat: junction ? pavement.unmarked : pavement.sidewalk, surface: junction ? 'asphalt' : 'concrete', tag: 'road' });
+        }
+      }
     }
     for (let x = -140; x <= 140; x += 35) {
       if (Math.abs(x) < 12) continue;
-      h.addBox({ lx: x, lyOffset: 0.04, lz: -50, w: 36, h: 0.14, d: 18, mat: matAsphalt, surface: 'asphalt', tag: 'road' });
-      h.addBox({ lx: x, lyOffset: 0.04, lz: 50, w: 36, h: 0.14, d: 18, mat: matAsphalt, surface: 'asphalt', tag: 'road' });
+      const inner = Math.max(23, Math.abs(x) - 18), outer = Math.abs(x) + 18;
+      for (const z of [-50, 50]) {
+        // Keep the existing surface height while grounding the exposed edge of the embankment.
+        h.addBox({ lx: Math.sign(x)*(inner + outer)/2, lyOffset: -1.02, lz: z, w: 18, h: 1.2, d: outer - inner,
+          localYaw: Math.PI / 2, mat: pavement.lanes(x, false), surface: 'asphalt', tag: 'road' });
+      }
     }
 
     // Torre Norte & Financial Towers
@@ -262,41 +366,68 @@ export function buildWorld(
     h.addSkirtedBuilding(-42, -92, 26, 26, 56, matGlassBlue);
     h.addSkirtedBuilding(42, -92, 26, 26, 60, matGlassTeal);
     // Commercial Plaza buildings
-    h.addSkirtedBuilding(42, -20, 24, 26, 28, matConcreteWarm);
-    h.addSkirtedBuilding(-42, -20, 24, 24, 24, matConcreteLight);
+    h.addSkirtedBuilding(42, -20, 24, 26, 28, matConcreteWarm, 0, undefined, 'brick');
+    h.addSkirtedBuilding(-42, -20, 24, 24, 24, matConcreteLight, 0, undefined, 'limestone');
     // Residential District south
-    h.addSkirtedBuilding(44, 68, 26, 26, 36, matTerracotta);
-    h.addSkirtedBuilding(-44, 68, 26, 26, 34, matTerracotta);
+    h.addSkirtedBuilding(44, 68, 26, 26, 36, matTerracotta, 0, undefined, 'terracotta');
+    h.addSkirtedBuilding(-44, 68, 26, 26, 34, matTerracotta, 0, undefined, 'slate');
+
+    // Two street-facing shop houses frame the first crossing. Their individual
+    // bays use the same hollow wall modules, IDs and damage model as the block.
+    h.addSkirtedBuilding(33.8, 17.4, 15, 18, 12.5, matConcreteWarm, 0, 'central_pasaje_libreria', 'limestone');
+    h.addSkirtedBuilding(-37.4, 18.5, 20, 20, 19.2, matTerracotta, 0, 'central_pasaje_mercado', 'brick');
+    // The service alley between the retail blocks leads to a second urban frontage.
+    h.addSkirtedBuilding(-73, 1, 18, 32, 16.5, matTerracotta, 0, 'central_casa_del_patio', 'terracotta');
+    h.addSkirtedBuilding(70, 2.5, 18, 29, 22.5, matConcreteDark, 0, 'central_archivo', 'slate');
+    addCentralSideStreets(regions,pavement.unmarked,pavement.sidewalk);
+    for(const [name,x,z,width,depth,height,style,entrance] of CENTRAL_LOW_BLOCKS) {
+      h.addSkirtedBuilding(x,z,width,depth,height,matConcreteWarm,0,'central_barrio_'+name,style,entrance);
+    }
+    for (const plot of [
+      { x: 24.9, z: 17.4, w: 4.1, d: 24 }, { x: -26.1, z: 18.5, w: 6.4, d: 25 },
+      { x: 27, z: -20, w: 8.2, d: 29 }, { x: -27, z: -20, w: 8.2, d: 27 },
+      { x: 27.6, z: 69.7, w: 9.5, d: 22 }, { x: -27.6, z: 69.7, w: 9.5, d: 22 },
+      { x: -43.4, z: .35, w: 41.2, d: 14.3 }, { x: 42, z: .7, w: 38.6, d: 12.8 },
+    ]) {
+      h.addBox({ id: `central_b_soportal_${plot.x}_${plot.z}`, lx: plot.x, lz: plot.z, lyOffset: .03,
+        w: plot.w, d: plot.d, h: .23, mat: pavement.sidewalk, surface:'concrete', tag:'road' });
+    }
 
     // Central Crane
     h.addBox({ lx: 72, lyOffset: 0, lz: -58, w: 3.2, h: 82, d: 3.2, mat: matCraneYellow, surface: 'metal', tag: 'building' });
     h.addBox({ lx: 56, lyOffset: 82, lz: -58, w: 48, h: 2.2, d: 2.2, mat: matCraneYellow, surface: 'metal', tag: 'building' });
 
     // Destructible walls (reinforced concrete + wood), trees, street props & crates
-    destructibles.addWallModuleOnFrame(h.frame, 'central', 'cen_wall_1', 'central', -18, 0.24, -52, 5.2, 4.6, 0.9, 0xd8cfc2, 'reinforced_concrete');
-    destructibles.addWallModuleOnFrame(h.frame, 'central', 'cen_wall_2', 'central', -12.6, 0.24, -52, 5.2, 4.6, 0.9, 0xd8cfc2, 'reinforced_concrete');
-    destructibles.addWallModuleOnFrame(h.frame, 'central', 'cen_wall_3', 'central', -7.2, 0.24, -52, 5.2, 4.6, 0.9, 0xd8cfc2, 'light_wood');
+    destructibles.addWallModuleOnFrame(h.frame, 'central', 'cen_wall_1', 'central', 58.0, 0.24, -64.5, 5.2, 4.6, 0.9, 0xd8cfc2, 'reinforced_concrete');
+    destructibles.addWallModuleOnFrame(h.frame, 'central', 'cen_wall_2', 'central', 63.2, 0.24, -64.5, 5.2, 4.6, 0.9, 0xd8cfc2, 'reinforced_concrete');
+    destructibles.addWallModuleOnFrame(h.frame, 'central', 'cen_wall_3', 'central', 68.4, 0.24, -64.5, 5.2, 4.6, 0.9, 0xd8cfc2, 'light_wood');
 
+    const treeLocations: [number, number][] = [];
     let tSeq = 0;
     for (let z = 115; z >= -115; z -= 28) {
       if (Math.abs(z - 50) < 12 || Math.abs(z + 50) < 12) continue;
+      treeLocations.push([-15.5, z], [15.5, z]);
       destructibles.addTreeOnFrame(h.frame, 'central', `tree_cen_${tSeq++}`, 'central', -15.5, 0.24, z, 1.0, false);
       destructibles.addTreeOnFrame(h.frame, 'central', `tree_cen_${tSeq++}`, 'central', 15.5, 0.24, z, 1.0, false);
     }
-    destructibles.addStreetPropOnFrame(h.frame, 'central', 'prop_cen_bench1', 'central', 'bench', 19.5, 0.24, 42, Math.PI * 0.5);
-    destructibles.addStreetPropOnFrame(h.frame, 'central', 'prop_cen_sign1', 'central', 'sign', 12.5, 0.24, 58, 0);
+    addTreeGrates(regions.getRegion('central'), treeLocations);
+    destructibles.addStreetPropOnFrame(h.frame, 'central', 'prop_cen_bench1', 'central', 'bench', 20.5, 0.24, 34.4, Math.PI * 0.5);
+    destructibles.addStreetPropOnFrame(h.frame, 'central', 'prop_cen_sign1', 'central', 'sign', 12.5, 0.24, 62, 0);
     destructibles.addSharedPropOnFrame(h.frame, 'central', { id: 'cen_crate_light', label: 'Caja ligera', kind: 'crate', cityId: 'central', lx: 24, lyOffset: 0.24, lz: 36, mass: 0.5, permanent: true });
     destructibles.addSharedPropOnFrame(h.frame, 'central', { id: 'cen_crate_heavy', label: 'Contenedor pesado', kind: 'crate', cityId: 'central', lx: -20, lyOffset: 0.24, lz: -40, mass: 3.0, permanent: true });
 
     const net = buildCityDistrictNetwork('central', 'central', 64);
 
-    // Traffic + Driver cars + 8 Persistent NPCs in Central
-    vehicles.spawnVehicleOnFrame(h.frame, 'central', { id: 'traf_central_ave_0', label: 'Sedán urbano', cityId: 'central', variant: 'sedan', lx: 4, lyOffset: 0.24, lz: 20, localYaw: Math.PI, colorHex: 0x2c4b6e, mode: 'traffic', startNodeId: net.rC });
-    vehicles.spawnVehicleOnFrame(h.frame, 'central', { id: 'traf_central_ave_1', label: 'SUV metropolitano', cityId: 'central', variant: 'suv', lx: -64, lyOffset: 0.24, lz: 15, localYaw: 0, colorHex: 0x3a5e4d, mode: 'traffic', startNodeId: net.rW });
-    vehicles.spawnVehicleOnFrame(h.frame, 'central', { id: 'cen_driver_van', label: 'Furgoneta de reparto', cityId: 'central', variant: 'van', lx: 18, lyOffset: 0.24, lz: 45, localYaw: Math.PI, colorHex: 0xd99b26, mode: 'stopped', startNodeId: net.rS });
+    npcs.addNavNodeOnFrame(h.frame, 'central', 'central', 'cen_courier_door', 'home', 14, .25, 22);
+    npcs.connectNav('cen_courier_door', net.hStop, true);
+
+    // Residents enter the boulevard at their homes or the delivery van.
+    vehicles.spawnVehicleOnFrame(h.frame, 'central', { id: 'traf_central_ave_0', label: 'Sedán urbano', cityId: 'central', variant: 'sedan', lx: 3.3, lyOffset: 0.24, lz: 69, localYaw: 0, colorHex: 0x2c4b6e, mode: 'traffic', startNodeId: 'cen_east_through' });
+    vehicles.spawnVehicleOnFrame(h.frame, 'central', { id: 'traf_central_ave_1', label: 'SUV metropolitano', cityId: 'central', variant: 'suv', lx: -3.3, lyOffset: 0.24, lz: -37, localYaw: Math.PI, colorHex: 0x3a5e4d, mode: 'traffic', startNodeId: net.rW });
+    vehicles.spawnVehicleOnFrame(h.frame, 'central', { id: 'cen_driver_van', label: 'Furgoneta de reparto', cityId: 'central', variant: 'van', lx: 7.7, lyOffset: 0.24, lz: 22, localYaw: 0, colorHex: 0xd99b26, mode: 'stopped', startNodeId: net.rC });
 
     npcs.spawnPersistentNpc({ id: 'npc_cen_ped_1', name: 'Lucía Navarro', cityId: 'central', regionId: 'central', role: 'trabajador', homeNodeId: net.hHome, workNodeId: net.hWork, errandNodeIds: [net.hShop, net.hStop], parkNodeId: net.hPark, transportMode: 'pie', shirtHex: 0x4c6882, scheduleOffsetH: 0 });
-    npcs.spawnPersistentNpc({ id: 'npc_cen_drv_1', name: 'Mateo Solís', cityId: 'central', regionId: 'central', role: 'repartidor', homeNodeId: net.hHome, workNodeId: net.hShop, errandNodeIds: [net.hWork, net.hStop], parkNodeId: net.hPark, transportMode: 'vehiculo', assignedVehicleId: 'cen_driver_van', shirtHex: 0xc28a3d, scheduleOffsetH: 0.3 });
+    npcs.spawnPersistentNpc({ id: 'npc_cen_drv_1', name: 'Mateo Solís', cityId: 'central', regionId: 'central', role: 'repartidor', homeNodeId: 'cen_courier_door', workNodeId: net.hShop, errandNodeIds: [net.hWork, net.hStop], parkNodeId: net.hPark, transportMode: 'vehiculo', assignedVehicleId: 'cen_driver_van', shirtHex: 0xc28a3d, scheduleOffsetH: 0.3 });
     npcs.spawnPersistentNpc({ id: 'npc_cen_mer_1', name: 'Elena Rivas', cityId: 'central', regionId: 'central', role: 'comerciante', homeNodeId: net.hHome, workNodeId: net.hShop, errandNodeIds: [net.hStop], parkNodeId: net.hPark, shirtHex: 0x875447, scheduleOffsetH: -0.4 });
     npcs.spawnPersistentNpc({ id: 'npc_cen_stu_1', name: 'Tomás Méndez', cityId: 'central', regionId: 'central', role: 'estudiante', homeNodeId: net.hHome, workNodeId: net.hPark, errandNodeIds: [net.hShop, net.hWork], parkNodeId: net.hPark, shirtHex: 0x5c5368, scheduleOffsetH: 0.5 });
     npcs.spawnPersistentNpc({ id: 'npc_cen_emg_1', name: 'Cap. Vega', cityId: 'central', regionId: 'central', role: 'emergencias', homeNodeId: net.hEmerg, workNodeId: net.hEmerg, errandNodeIds: [net.hStop], parkNodeId: net.hPark, shirtHex: 0xc9423a, scheduleOffsetH: 0 });
@@ -327,7 +458,7 @@ export function buildWorld(
     destructibles.addSharedPropOnFrame(h.frame, 'forja_sur', { id: 'forja_wt_heavy', label: 'Bloque industrial pesado', kind: 'crate', cityId: 'forja_sur', lx: -4, lyOffset: 0.24, lz: -28, mass: 3.4, permanent: true });
 
     const net = buildCityDistrictNetwork('forja_sur', 'forja_sur', 56);
-    vehicles.spawnVehicleOnFrame(h.frame, 'forja_sur', { id: 'traf_forja_truck', label: 'Camión de carga', cityId: 'forja_sur', variant: 'truck', lx: 4, lyOffset: 0.24, lz: 20, localYaw: Math.PI, colorHex: 0x8a3a32, mode: 'traffic', startNodeId: net.rC });
+    vehicles.spawnVehicleOnFrame(h.frame, 'forja_sur', { id: 'traf_forja_truck', label: 'Camión de carga', cityId: 'forja_sur', variant: 'truck', lx: 3.8, lyOffset: 0.24, lz: 20, localYaw: 0, colorHex: 0x8a3a32, mode: 'traffic', startNodeId: net.rC });
     npcs.spawnPersistentNpc({ id: 'npc_forja_1', name: 'Carlos Ibáñez', cityId: 'forja_sur', regionId: 'forja_sur', role: 'trabajador', homeNodeId: net.hHome, workNodeId: net.hWork, errandNodeIds: [net.hShop], parkNodeId: net.hPark, shirtHex: 0xe88b48 });
     npcs.spawnPersistentNpc({ id: 'npc_forja_2', name: 'Rosa Pineda', cityId: 'forja_sur', regionId: 'forja_sur', role: 'repartidor', homeNodeId: net.hHome, workNodeId: net.hShop, errandNodeIds: [net.hWork], parkNodeId: net.hPark, shirtHex: 0x3b4c42, scheduleOffsetH: 0.4 });
     npcs.spawnPersistentNpc({ id: 'npc_forja_emg', name: 'Téc. Marín', cityId: 'forja_sur', regionId: 'forja_sur', role: 'emergencias', homeNodeId: net.hEmerg, workNodeId: net.hEmerg, errandNodeIds: [net.hStop], parkNodeId: net.hPark, shirtHex: 0xc9423a });
@@ -379,11 +510,8 @@ export function buildWorld(
       h.addBox({ lx: cx, lyOffset: 1.0, lz: -32, w: 7, h: 26, d: 7, mat: new THREE.MeshStandardMaterial({ color: 0xb23b32 }), surface: 'metal', tag: 'building' });
       h.addBox({ lx: cx, lyOffset: 27, lz: -42, w: 5.5, h: 2.5, d: 36, mat: new THREE.MeshStandardMaterial({ color: 0xb23b32 }), surface: 'metal', isClimbableRoof: true, tag: 'building' });
     }
-    // Two landable Cargo Ships floating over harbor bay!
-    for (const [sid, sx, sz, col] of [['norte', -32, -96, 0x34495e], ['sur', 36, -112, 0x7f3a34]] as const) {
-      h.addBox({ id: `ship_${sid}_hull`, lx: sx, lyOffset: 4.5, lz: sz, w: 18, h: 8, d: 58, mat: new THREE.MeshStandardMaterial({ color: col }), surface: 'metal', isClimbableRoof: true, tag: 'ship' });
-      h.addBox({ id: `ship_${sid}_bridge`, lx: sx, lyOffset: 12.5, lz: sz + 18, w: 13, h: 8, d: 11, mat: matConcreteLight, surface: 'metal', isClimbableRoof: true, tag: 'ship' });
-    }
+    addHarborFreighter(regions, 'norte', -32, -96, 0x435c68);
+    addHarborFreighter(regions, 'sur', 36, -112, 0x804d47);
     h.addSkirtedBuilding(48, 38, 28, 20, 22, matGlassTeal);
 
     destructibles.addWallModuleOnFrame(h.frame, 'puerto_delta', 'pue_wall_1', 'puerto_delta', 28, 0.25, 4, 5.2, 4.2, 0.9, 0xe0dad0, 'reinforced_concrete');
@@ -607,18 +735,89 @@ export function buildWorld(
     destructibles.addTreeOnFrame(h.frame, rId, `tree_${rId}_1`, h.reg.cityId, 14, 0.26, 14, 1.0, rId === 'archipielago_este');
   }
 
+  const laserCuts = new LaserCutBuildings(regions, collision, destructibles);
+  const infill = {
+    costa_ambar: { height: 9.8, front: 'limestone', material: matConcreteLight },
+    altos_de_lumbre: { height: 16.4, front: 'brick', material: matConcreteWarm },
+    villa_olivar: { height: 9.2, front: 'terracotta', material: matTerracotta },
+    nova_austral: { height: 7.8, front: 'slate', material: new THREE.MeshStandardMaterial({
+      map:tex.containerCorrugated, color:0x849598, roughness:.72, metalness:.20 }) },
+  } as const;
+  const urbanExpansion = buildUrbanExpansion(regions, destructibles, matAsphalt, pavement.unmarked,laserCuts,(city,key,x,z,w,d)=>{
+    const {height,front,material}=infill[city];
+    makeRegionHelper(city).addSkirtedBuilding(x,z,w,d,height,material,0,key,front);
+    const ix=Math.ceil(w/9)-1, iz=Math.floor(Math.ceil(d/9)/2);
+    const plate=destructibles.items.get(`${key}_roof_${ix}_${iz}`)!;
+    const surface=new THREE.Vector3(0,plate.halfExtents.y,0).applyQuaternion(plate.baseQuat).add(plate.position);
+    return {id:key,x,z,width:w+.65,depth:d+.65,height,
+      roof:{colliderId:plate.colliderId,position:surface.toArray() as [number,number,number]}};
+  });
+  buildColossusSites(regions);
+  for (const id of EXPANSION_CITY_IDS) {
+    const frame = getRegionDef(id).frame;
+    buildCityDistrictNetwork(id, id, 60);
+    for (const side of [-1, 1]) {
+      for (const z of [-98, -36, 32, 97]) {
+        const post = id + '_paseo_' + side + '_' + z;
+        destructibles.addStreetPropOnFrame(frame, id, post + '_luz', id, 'lamp', side * 9.5, .23, z);
+        if (id !== 'nova_austral' && Math.abs(z) < 50) {
+          destructibles.addTreeOnFrame(frame, id, post + '_arbol', id, side * 20.8, 0, z,
+            id === 'villa_olivar' ? .95 : .78, id === 'costa_ambar');
+        }
+      }
+      destructibles.addStreetPropOnFrame(frame, id, id + '_banco_' + side, id, 'bench',
+        side * 10.8, .20, 24 * side, side * Math.PI / 2);
+    }
+    if (id === 'costa_ambar') {
+      for (const z of [-105, -80, -40, -18, 18, 40, 80, 105]) {
+        destructibles.addTreeOnFrame(frame, id, 'ambar_palmera_' + z, id, 129, 0, z, 1.1, true);
+      }
+    }
+    // A covered stop at the southern gateway has four breakable support columns.
+    const stop = id + '_marquesina', base = new THREE.Vector3(), q = new THREE.Quaternion();
+    placeOnSphere(frame, 20, 0, 137, base, q);
+    destructibles.addCollapsibleBuildingOnFrame(frame, id, stop, id, 20, 0, 137, 12, 7, .45,
+      { position: base, quaternion: q, columnHeight: 3.3, canopy: true });
+    const roof = new THREE.Vector3(0, 3.75, 0).applyQuaternion(q).add(base);
+    urbanExpansion.find(area => area.regionId === id)!.buildings.push({
+      id: stop, x: 20, z: 137, width: 12, depth: 7, height: 3.75,
+      roof: { position: roof.toArray() as [number, number, number], colliderId: 'col_' + stop + '_upper' },
+    });
+  }
+
   // Daily foot traffic uses each town's existing graph, with varied roles and schedules.
   for(const reg of PLANET_REGIONS.filter(r=>r.isCity&&r.id!=='zona_pruebas')) {
     const nodes=Array.from(npcs.navNodes.values()).filter(n=>n.regionId===reg.id);
     const home=nodes.find(n=>n.kind==='home'),work=nodes.find(n=>n.kind==='work'),park=nodes.find(n=>n.kind==='park'),shop=nodes.find(n=>n.kind==='shop');
     if(!home||!work||!park)continue;
+    const centralDoors: Array<[number, number, string]> = [
+      [18, 27, 'central_nav_home'], [-19, 30, 'central_nav_park'], [20, -10, 'central_nav_shop'],
+      [-18, -27, 'central_nav_work'], [18, 70, 'central_nav_home'], [-19, 68, 'central_nav_park'],
+    ];
     for(let i=0;i<6;i++) {
+      let residence = home.id;
+      if (reg.id === 'central') {
+        const [x, z, sidewalk] = centralDoors[i];
+        residence = `central_door_${i}`;
+        npcs.addNavNodeOnFrame(reg.frame, reg.id, reg.cityId, residence, 'home', x, .25, z);
+        npcs.connectNav(residence, sidewalk, true);
+      }
       npcs.spawnPersistentNpc({id:`life_${reg.id}_${i}`,name:['Ari','Dara','Leo','Noa','Mara','Eli'][i],cityId:reg.cityId,regionId:reg.id,
-        role:i%3===0?'comerciante':i%3===1?'trabajador':'visitante',homeNodeId:home.id,workNodeId:i%3===0&&shop?shop.id:work.id,
+        role:i%3===0?'comerciante':i%3===1?'trabajador':'visitante',homeNodeId:residence,workNodeId:i%3===0&&shop?shop.id:work.id,
         errandNodeIds:[park.id,...(shop?[shop.id]:[])],parkNodeId:park.id,shirtHex:[0x467986,0xc28c4b,0x825a6d,0x5d774b,0x766396,0xa46551][i],scheduleOffsetH:(i-3)*.7});
     }
-    for(let i=0;i<2;i++)vehicles.spawnVehicleOnFrame(reg.frame,reg.id,{id:`life_car_${reg.id}_${i}`,label:'Tránsito local',cityId:reg.cityId,variant:i?'van':'sedan',
-      lx:i?-4:4,lyOffset:.28,lz:i?28:-42,localYaw:i?0:Math.PI,colorHex:i?0x8b7756:0x496c81,mode:'traffic',startNodeId:`${reg.cityId}_${i?'rs':'rn'}`,cruiseSpeed:7.5,permanent:true});
+    const newGrid = EXPANSION_CITY_IDS.some(id => id === reg.id);
+    for (let i = 0; i < 2; i++) {
+      const central = reg.id === 'central';
+      const fleet = neighborhoodVehicle(reg.cityId, i);
+      vehicles.spawnVehicleOnFrame(reg.frame, reg.id, {
+        id: `life_car_${reg.id}_${i}`, label: fleet.label, cityId: reg.cityId, variant: fleet.variant,
+        lx: newGrid ? 4 : i ? -4 : 4, lz: newGrid ? (i ? 60 : -60) : i ? 28 : -42, lyOffset: .28,
+        localYaw: newGrid ? Math.PI / 2 : central ? (i ? Math.PI : 0) : (i ? 0 : Math.PI),
+        colorHex: fleet.color, mode: 'traffic', cruiseSpeed: 7.5, permanent: true,
+        startNodeId: central ? (i ? 'cen_south_turn' : 'cen_north_merge') : `${reg.cityId}_${i ? 'rs' : 'rn'}`,
+      });
+    }
   }
   // Rural stops have small connected walks, instead of motionless placeholder figures.
   for(const regionId of ['paso_polar_norte','paso_polar_sur','archipielago_este','canon_oeste'] as const) {
@@ -631,8 +830,10 @@ export function buildWorld(
       role:i%2?'trabajador':'visitante',homeNodeId:ids[i%2],workNodeId:ids[2],parkNodeId:ids[1],errandNodeIds:[ids[3]],shirtHex:[0x8a6750,0x5d7d83,0x806587,0x8c8a54][i],scheduleOffsetH:i*.8-1});
   }
 
-  const cityDistricts = buildCityDistricts(regions, destructibles);
+  const interiors = new BuildingInteriors(collision);
+  const cityDistricts = buildCityDistricts(regions, destructibles, interiors);
   addCityStreetLife(regions, destructibles, vehicles);
+  buildRockLandmarks(destructibles,regions);
   const railConcrete = new THREE.MeshStandardMaterial({ color: 0x918d82, roughness: 0.9 });
   const highways = buildHighways(regions.highwayGroup, collision, matAsphalt, railConcrete);
   const pilot = highways.find(road => road.id === PILOT_HIGHWAY);
@@ -696,6 +897,9 @@ export function buildWorld(
     workshopYard,
     highways,
     cityDistricts,
-    centralAvenueMaterials: [centralAsphalt, centralSidewalk],
+    urbanExpansion,
+    laserCuts,
+    centralAvenueMaterials: [...pavement.materials.values(), pavement.unmarked, pavement.sidewalk],
+    interiors,
   };
 }

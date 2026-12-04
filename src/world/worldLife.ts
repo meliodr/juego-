@@ -1,3 +1,6 @@
+import type { PickupModel } from './worldPickups';
+import { forestBroadleafCanopies } from '../graphics/forestBroadleaf';
+import { makeExcavationStone } from '../graphics/excavationStone';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CityId, RegionId } from '../types';
@@ -34,9 +37,23 @@ interface NatureChunk {
   planted?: boolean;
   forest?: ForestPatch;
   detailCanopy?: THREE.BufferGeometry;
+  detailedWood?: THREE.BufferGeometry;
+  distantWood?: THREE.BufferGeometry;
+  canopyMaterials?: {near: THREE.Material | THREE.Material[]; far: THREE.Material};
   distantCanopy?: THREE.BufferGeometry;
   brush?: THREE.InstancedMesh;
   trunk?:THREE.InstancedMesh; crown?:THREE.InstancedMesh; stone?:THREE.InstancedMesh;
+}
+
+const NATURE_CELL_METERS = 128;
+
+interface FallingTree {
+  item: NatureItem;
+  pivot: THREE.Vector3;
+  axis: THREE.Vector3;
+  direction: THREE.Vector3;
+  age: number;
+  canStrike: boolean;
 }
 
 function parkCanopy(): THREE.BufferGeometry {
@@ -86,6 +103,14 @@ export class WorldLife {
   private readonly chunks:NatureChunk[]=[];
   private readonly items:NatureItem[]=[];
   private readonly active=new Map<string,NatureItem>();
+  private readonly natureCells = new Map<string, NatureItem[]>();
+  private readonly nearbyItems: NatureItem[] = [];
+  private readonly wantedIds = new Set<string>();
+  private readonly fallingTrees: FallingTree[] = [];
+  private readonly fallRotation = new THREE.Matrix4();
+  private readonly fallTransform = new THREE.Matrix4();
+  private readonly fallPoint = new THREE.Vector3();
+  private readonly stoneOffset = new THREE.Vector3();
   private readonly siteVisuals:THREE.Group[]=[];
   private readonly siteBoxes:ReturnType<typeof CollisionWorld.makeOrientedBox>[]=[];
   private readonly activeSites=new Set<string>();
@@ -236,11 +261,28 @@ export class WorldLife {
       );
     }
 
-    const trunkGeo=new THREE.CylinderGeometry(.55,.85,1,5),crownGeo=new THREE.IcosahedronGeometry(1,0),rockGeo=new THREE.DodecahedronGeometry(1,0);
+    const trunkGeo=new THREE.CylinderGeometry(.55,.85,1,5),crownGeo=new THREE.IcosahedronGeometry(1,0);
+    // A chipped contour shared by the instanced field and by every extracted boulder.
+    const rockGeo=new THREE.IcosahedronGeometry(1,1);
+    const rockVertices=rockGeo.getAttribute('position'), rockNormals=rockGeo.getAttribute('normal').clone();
+    for(let i=0;i<rockVertices.count;i++) {
+      const x=rockVertices.getX(i),y=rockVertices.getY(i),z=rockVertices.getZ(i);
+      const cut=.92+.065*Math.sin(4.5*x+3*z)*Math.cos(4*y-2*z)+.035*Math.cos(7*z+4*y);
+      rockVertices.setXYZ(i,x*cut,Math.max(-.84,Math.min(.91,y*cut))+.045*x,z*cut);
+    }
+    rockGeo.computeVertexNormals();
+    const smooth=new THREE.Vector3(),facet=new THREE.Vector3(),normal=rockGeo.getAttribute('normal');
+    for(let i=0;i<normal.count;i++) {
+      facet.fromBufferAttribute(normal,i).lerp(smooth.fromBufferAttribute(rockNormals,i),.46).normalize();
+      normal.setXYZ(i,facet.x,facet.y,facet.z);
+    }
     const trunkMat=new THREE.MeshStandardMaterial({color:0x62513b,roughness:1});
     const leafMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:1});
     const parkCrown = parkCanopy();
     const conifers = coniferCanopy();
+    const conifersFar = new THREE.ConeGeometry(.8, 1.95, 6, 1).toNonIndexed();
+    const distantNeedles = new Float32Array(conifersFar.getAttribute('position').count*3).fill(.94);
+    conifersFar.setAttribute('color', new THREE.BufferAttribute(distantNeedles,3));
     const brushGeo = new THREE.IcosahedronGeometry(1, 0);
     const brushMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .97 });
     const parkLeaves = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .89, vertexColors: true });
@@ -248,7 +290,17 @@ export class WorldLife {
     const awayColors = new Float32Array(crownGeo.getAttribute('position').count * 3).fill(1);
     const distantForestCrown = crownGeo.clone();
     distantForestCrown.setAttribute('color', new THREE.BufferAttribute(awayColors, 3));
-    const rockMat=new THREE.MeshStandardMaterial({color:0x929089,roughness:.96});
+    const rockMat=new THREE.MeshStandardMaterial({color:0xaca9a2,roughness:.92,map:makeExcavationStone()});
+    rockMat.onBeforeCompile=shader=>{
+      shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+        vec3 strata = texture2D(map, vMapUv * vec2(4.,2.)).rgb;
+        vec3 grain = texture2D(map, vMapUv * vec2(11.,9.) + .18*strata.b).rgb;
+        float band = sin(28.*vMapUv.y + 2.*sin(vMapUv.x*12.) + strata.b*2.1);
+        diffuseColor.rgb *= .70 + .38*strata.r + .27*grain.r + .055*band - .085*strata.g*grain.b;
+        diffuseColor.rgb += vec3(.032,.025,.018)*smoothstep(.89,.99,band);
+      `);
+    };
+    rockMat.customProgramCacheKey=()=> 'natural-boulder-1';
     const color=new THREE.Color();
     for(const chunk of this.chunks) {
       const make=(geo:THREE.BufferGeometry,mat:THREE.Material,entries:NatureItem[],crown=false)=>{
@@ -297,7 +349,69 @@ export class WorldLife {
       }
       chunk.stone=make(rockGeo,rockMat,chunk.rocks);
     }
+    if (typeof document !== 'undefined' && typeof document.createElementNS === 'function')
+      void forestBroadleafCanopies().then(canopies => {
+        const tones = [0xe6f2dc, 0xf2edd4, 0xcbd9c2, 0xe1e6d2, 0xdfe9d9];
+        for (const chunk of this.chunks) {
+          if (!chunk.crown) continue;
+          if (chunk.brush) {
+            chunk.brush.geometry = canopies.shrub;
+            chunk.brush.material = canopies.detailedMaterial;
+            for (let i=0; i<chunk.brush.count; i++) chunk.brush.setColorAt(i,color.setHex(tones[(i+2)%tones.length]));
+            chunk.brush.instanceColor!.needsUpdate = true;
+          }
+          if (chunk.forest?.evergreen) {
+            chunk.distantCanopy = conifersFar;
+            continue;
+          }
+          if (chunk.trunk) {
+            chunk.distantWood = chunk.trunk.geometry;
+            chunk.detailedWood = canopies.trunk;
+            chunk.trunk.material = canopies.bark;
+          }
+          chunk.detailCanopy = canopies.detailed;
+          chunk.distantCanopy = canopies.distant;
+          chunk.canopyMaterials = {near:canopies.detailedMaterial, far:canopies.distantMaterial};
+          chunk.crown.geometry = canopies.distant;
+          chunk.crown.material = canopies.distantMaterial;
+          chunk.trees.forEach((_, i) => chunk.crown!.setColorAt(i, color.setHex(tones[i % tones.length])));
+          chunk.crown.instanceColor!.needsUpdate = true;
+        }
+        this.timer = 0;
+      }).catch(() => { /* Preserve the original streamed cover when the atlas is unavailable. */ });
+    // Index immutable root positions once. A low flight only needs the cells
+    // around the player, including when it crosses into another forest.
+    for (const item of this.items) {
+      const p = item.pos;
+      const key = this.cellKey(Math.floor(p.x / NATURE_CELL_METERS), Math.floor(p.y / NATURE_CELL_METERS),
+        Math.floor(p.z / NATURE_CELL_METERS));
+      const cell = this.natureCells.get(key);
+      if (cell) cell.push(item);
+      else this.natureCells.set(key, [item]);
+    }
     this.buildSites(scene);
+  }
+
+  private cellKey(x: number, y: number, z: number): string {
+    return `${x},${y},${z}`;
+  }
+
+  private collectNearby(player: THREE.Vector3, range: number): void {
+    const nearby = this.nearbyItems;
+    const radiusSq = range * range;
+    const cellSize = NATURE_CELL_METERS;
+    for (let x = Math.floor((player.x - range) / cellSize); x <= Math.floor((player.x + range) / cellSize); x++) {
+      for (let y = Math.floor((player.y - range) / cellSize); y <= Math.floor((player.y + range) / cellSize); y++) {
+        for (let z = Math.floor((player.z - range) / cellSize); z <= Math.floor((player.z + range) / cellSize); z++) {
+          const cell = this.natureCells.get(this.cellKey(x, y, z));
+          if (cell) for (const item of cell) {
+            if (!item.broken && item.pos.distanceToSquared(player) < radiusSq) nearby.push(item);
+          }
+        }
+      }
+    }
+    nearby.sort((a, b) => a.pos.distanceToSquared(player) - b.pos.distanceToSquared(player));
+    if (nearby.length > 140) nearby.length = 140;
   }
 
   private buildSites(scene:THREE.Scene):void {
@@ -324,6 +438,7 @@ export class WorldLife {
   }
 
   public update(dt:number,player:THREE.Vector3,velocity:THREE.Vector3, force=false):void {
+    if (this.fallingTrees.length) this.updateFallingTrees(dt);
     this.timer -= dt;
     // A spawn or teleport needs its colliders before the next physics sweep.
     if (!force && this.timer > 0 && this.lastPosition.distanceToSquared(player) < 30 ** 2) return;
@@ -335,17 +450,25 @@ export class WorldLife {
       const dot=chunk.dir.dot(up);chunk.group.visible=dot>Math.cos(Math.min(Math.PI,viewAngle+.56));
       const distanceSq = chunk.group.position.distanceToSquared(player);
       const shadow = alt < 90 && (chunk.forest ? distanceSq < 290 ** 2 : dot > Math.cos(.5));
-      if (chunk.forest && chunk.crown && chunk.distantCanopy && chunk.detailCanopy) {
+      if (chunk.crown && chunk.distantCanopy && chunk.detailCanopy) {
         const detail = chunk.crown.geometry === chunk.detailCanopy;
-        chunk.crown.geometry = distanceSq < (detail ? 265 : 225) ** 2 ? chunk.detailCanopy : chunk.distantCanopy;
+        const close = distanceSq < (detail ? 265 : 225) ** 2;
+        chunk.crown.geometry = close ? chunk.detailCanopy : chunk.distantCanopy;
+        if (chunk.trunk && chunk.detailedWood && chunk.distantWood)
+          chunk.trunk.geometry = close ? chunk.detailedWood : chunk.distantWood;
+        if (chunk.canopyMaterials) chunk.crown.material = close ? chunk.canopyMaterials.near : chunk.canopyMaterials.far;
         if (chunk.brush) chunk.brush.visible = distanceSq < 260 ** 2 && alt < 70;
       }
       if(chunk.trunk)chunk.trunk.castShadow=shadow;if(chunk.crown)chunk.crown.castShadow=shadow;if(chunk.stone)chunk.stone.castShadow=shadow;
     }
     for(let i=0;i<this.sites.length;i++)this.siteVisuals[i].visible=this.sites[i].pos.distanceToSquared(player)<1200*1200;
-    const range=Math.min(260,130+velocity.length()*.5),rangeSq=range*range;
-    const candidates=alt<75?this.items.filter(item=>!item.broken&&item.pos.distanceToSquared(player)<rangeSq).sort((a,b)=>a.pos.distanceToSquared(player)-b.pos.distanceToSquared(player)).slice(0,140):[];
-    const wanted=new Set(candidates.map(i=>i.id));
+    const range = Math.min(260, 130 + velocity.length() * .5);
+    const candidates = this.nearbyItems;
+    candidates.length = 0;
+    if (alt < 75) this.collectNearby(player, range);
+    const wanted = this.wantedIds;
+    wanted.clear();
+    for (const item of candidates) wanted.add(item.id);
     for(const id of this.active.keys())if(!wanted.has(id)){this.collision.removeBoxById(id);this.active.delete(id);}
     for(const item of candidates)if(!this.active.has(item.id)){
       const h=item.kind==='tree'?item.height*.62:item.height*.9;
@@ -368,7 +491,7 @@ export class WorldLife {
       const delta=ev.pos.clone().sub(item.pos),height=clamp(delta.dot(item.up),0,item.height*.65);
       delta.addScaledVector(item.up,-height);
       if(delta.length()>ev.radius+item.radius)continue;
-      this.breakNature(item, ev.dir);
+      this.breakNature(item, ev.dir, ev.force >= 46);
       hits++;
     }
     return hits;
@@ -377,15 +500,54 @@ export class WorldLife {
   public breakOnContact(id: string, force: number, direction: THREE.Vector3): boolean {
     const item = this.active.get(id);
     if (!item || item.broken || force < (item.kind === 'tree' ? 14 : 44)) return false;
-    this.breakNature(item, direction);
+    this.breakNature(item, direction, force >= 46);
     return true;
   }
 
-  private breakNature(item: NatureItem, direction: THREE.Vector3): void {
+  public reachableStone(position: THREE.Vector3, reach: number): {id: string; distance: number} | null {
+    let nearest = null;
+    for (const item of this.active.values()) {
+      if (item.kind !== 'rock' || item.broken) continue;
+      const delta = this.stoneOffset.subVectors(position, item.pos);
+      const height = delta.dot(item.up);
+      const lateral = delta.addScaledVector(item.up, -height).length();
+      const distance = Math.hypot(Math.max(0, lateral - item.radius * .85),
+        Math.max(0, -height, height - item.height));
+      if (distance < reach) {
+        nearest = {id: item.id, distance};
+        reach = distance;
+      }
+    }
+    return nearest;
+  }
+
+  public takeStone(id: string): {pos: THREE.Vector3; size: [number, number, number]} | null {
+    const item = this.active.get(id);
+    if (!item || item.kind !== 'rock' || item.broken) return null;
+    this.breakNature(item);
+    return {pos: item.pos.clone().addScaledVector(item.up, item.height * .45),
+      size: [item.radius * 2, item.height * 1.1, item.radius * 1.6]};
+  }
+
+  private breakNature(item: NatureItem, direction?: THREE.Vector3, canStrike = false): void {
     item.broken = true;
     this.broken++;
     this.collision.removeBoxById(item.id);
     this.active.delete(item.id);
+    const chunk = this.chunks[item.chunk];
+    if (direction && item.kind === 'tree' && this.fallingTrees.length < 12) {
+      const heading = direction.clone().addScaledVector(item.up, -direction.dot(item.up));
+      if (heading.lengthSq() < .001) heading.set(1, 0, 0).applyQuaternion(item.quat);
+      heading.normalize();
+      this.fallingTrees.push({ item, pivot: item.pos.clone().sub(chunk.group.position),
+        axis: item.up.clone().cross(heading).normalize(), direction: heading, age: 0, canStrike });
+    } else {
+      this.hideItem(item);
+    }
+    if (direction) this.onBreak?.(item.pos, item.kind, direction);
+  }
+
+  private hideItem(item: NatureItem): void {
     const chunk = this.chunks[item.chunk];
     const body = item.kind === 'tree' ? chunk.trunk! : chunk.stone!;
     body.setMatrixAt(item.index, this.zero);
@@ -394,10 +556,50 @@ export class WorldLife {
       chunk.crown!.setMatrixAt(item.index, this.zero);
       chunk.crown!.instanceMatrix.needsUpdate = true;
     }
-    this.onBreak?.(item.pos, item.kind, direction);
+  }
+
+  private updateFallingTrees(dt: number): void {
+    for (let i = this.fallingTrees.length - 1; i >= 0; i--) {
+      const fall = this.fallingTrees[i];
+      const { item, pivot } = fall;
+      fall.age += dt;
+      const t = Math.min(1, fall.age / .75);
+      this.fallRotation.makeRotationAxis(fall.axis, t * t * 1.49);
+      this.fallPoint.copy(pivot).applyMatrix4(this.fallRotation).negate().add(pivot);
+      this.fallRotation.setPosition(this.fallPoint);
+      const chunk = this.chunks[item.chunk];
+      chunk.trunk!.setMatrixAt(item.index, this.fallTransform.multiplyMatrices(this.fallRotation, item.bodyMatrix));
+      chunk.crown!.setMatrixAt(item.index, this.fallTransform.multiplyMatrices(this.fallRotation, item.crownMatrix!));
+      chunk.trunk!.instanceMatrix.needsUpdate = chunk.crown!.instanceMatrix.needsUpdate = true;
+
+      if (t === 1 && fall.canStrike) {
+        fall.canStrike = false;
+        // Only the first trunk in an impact can carry a second tree down.
+        let nearest: NatureItem | undefined;
+        let reach = item.height;
+        for (const other of this.active.values()) {
+          if (other.kind !== 'tree') continue;
+          const offset = this.fallPoint.subVectors(other.pos, item.pos);
+          const along = offset.dot(fall.direction);
+          if (along < 1 || along > reach) continue;
+          offset.addScaledVector(fall.direction, -along);
+          if (offset.lengthSq() > (1.6 + other.radius) ** 2) continue;
+          nearest = other;
+          reach = along;
+        }
+        if (nearest) this.breakNature(nearest, fall.direction);
+      }
+      if (fall.age >= 1.3) {
+        this.hideItem(item);
+        this.fallingTrees.splice(i, 1);
+      }
+    }
   }
 
   public restore(center?:THREE.Vector3):void {
+    for (let i = this.fallingTrees.length - 1; i >= 0; i--) {
+      if (!center || this.fallingTrees[i].item.pos.distanceToSquared(center) < 330 ** 2) this.fallingTrees.splice(i, 1);
+    }
     for(const item of this.items)if(item.broken&&(!center||item.pos.distanceToSquared(center)<330*330)){
       item.broken=false;const chunk=this.chunks[item.chunk],body=item.kind==='tree'?chunk.trunk!:chunk.stone!;
       body.setMatrixAt(item.index,item.bodyMatrix);body.instanceMatrix.needsUpdate=true;
@@ -433,7 +635,7 @@ export class WorldLife {
         livingTrees: chunk.trees.filter(tree => !tree.broken).length,
         detailed: chunk.group.visible && chunk.crown?.geometry === chunk.detailCanopy,
       }] : []),
-      broken:this.broken,activeColliders:this.active.size,siteColliders:this.activeSites.size,
+      broken:this.broken,fallingTrees:this.fallingTrees.length,activeColliders:this.active.size,siteColliders:this.activeSites.size,
       visibleChunks:this.chunks.filter(c=>c.group.visible).length,
       sites:this.sites.map(s=>({id:s.id,name:s.name,kind:s.kind,region:s.regionId,pos:s.pos.toArray()}))};
   }
@@ -447,6 +649,55 @@ export class WorldLife {
       if(item.kind==='tree'){chunk.crown!.setMatrixAt(item.index,this.zero);chunk.crown!.instanceMatrix.needsUpdate=true;}
     }
   }
+  public activePickupKind(id: string) { return this.active.get(id)?.kind; }
+
+  public detachPickup(id: string, fromSave: boolean): PickupModel | null {
+    const item=this.active.get(id) ?? (fromSave && id.startsWith('nature_') ? this.items.find(i=>i.id===id) : undefined);
+    if(!item || (item.broken && !fromSave)) return null;
+    const chunk=this.chunks[item.chunk];
+    const tree=item.kind==='tree';
+    const visual=new THREE.Group();
+    const disposed:THREE.Material[]=[];
+    const basis=new THREE.Matrix4().compose(item.pos.clone().sub(chunk.group.position),item.quat,new THREE.Vector3(1,1,1)).invert();
+    const part=(batch:THREE.InstancedMesh, matrix:THREE.Matrix4, geometry:THREE.BufferGeometry, material:THREE.Material|THREE.Material[])=>{
+      const tint=new THREE.Color(0xffffff);
+      if(batch.instanceColor) batch.getColorAt(item.index,tint);
+      const coated=(source:THREE.Material)=>{
+        const mat=source.clone() as THREE.MeshStandardMaterial;
+        if(mat.color) mat.color.multiply(tint);
+        mat.onBeforeCompile=source.onBeforeCompile;
+        mat.customProgramCacheKey=source.customProgramCacheKey.bind(source);
+        disposed.push(mat);return mat;
+      };
+      const mesh=new THREE.Mesh(geometry,Array.isArray(material)?material.map(coated):coated(material));
+      new THREE.Matrix4().multiplyMatrices(basis,matrix).decompose(mesh.position,mesh.quaternion,mesh.scale);
+      mesh.castShadow=mesh.receiveShadow=true;
+      visual.add(mesh);
+    };
+    const body=tree?chunk.trunk!:chunk.stone!;
+    part(body,item.bodyMatrix,(tree && chunk.detailedWood)||body.geometry,body.material);
+    if(tree) part(chunk.crown!,item.crownMatrix!,chunk.detailCanopy??chunk.crown!.geometry,
+      chunk.canopyMaterials?.near??chunk.crown!.material);
+    if(!item.broken) this.broken++;
+    item.broken=true;this.hideItem(item);
+    this.collision.removeBoxById(id);this.active.delete(id);
+    const r=item.radius,h=item.height;
+    return {shape:item.kind,visual,base:item.pos,orientation:item.quat,centerY:h*(tree?.31:.45),
+      half:tree?new THREE.Vector3(r,h*.31,r):new THREE.Vector3(r,h*.55,r*.8),
+      mass:tree?Math.max(.2,Math.PI*r*r*h*.56):Math.max(.4,4/3*Math.PI*r*r*.8*h*.55*2.4),
+      material:tree?'wood':'concrete',dispose:()=>disposed.forEach(mat=>mat.dispose())};
+  }
+
+  public restorePickup(id: string) {
+    const item=this.items.find(i=>i.id===id);
+    if(!item?.broken) return;
+    const chunk=this.chunks[item.chunk];
+    const body=item.kind==='tree'?chunk.trunk!:chunk.stone!;
+    body.setMatrixAt(item.index,item.bodyMatrix);body.instanceMatrix.needsUpdate=true;
+    if(item.crownMatrix){chunk.crown!.setMatrixAt(item.index,item.crownMatrix);chunk.crown!.instanceMatrix.needsUpdate=true;}
+    item.broken=false;this.broken--;this.timer=0;
+  }
+
   public sample(kind:'tree'|'rock'='tree', forestId?: string) {
     const source = forestId ? this.chunks.find(chunk => chunk.forest?.id === forestId)
       : null;

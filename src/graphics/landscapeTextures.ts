@@ -47,6 +47,19 @@ export function makeTerrainGrain(): THREE.DataTexture {
   const layers = [8, 24].map(cells => ({
     cells, values: Float32Array.from({ length: cells * cells }, random),
   }));
+  // The unused green channel carries a periodic water-light pattern in the same texture.
+  const cells = 7;
+  const sites = Array.from({ length: cells*cells }, () => [.18 + random()*.64, .18 + random()*.64]);
+  const caustic = (x: number, y: number): number => {
+    const u = x*cells/size, v = y*cells/size, col = Math.floor(u), row = Math.floor(v);
+    let first = 5, second = 5;
+    for (let j=-1; j<=1; j++) for (let i=-1; i<=1; i++) {
+      const site = sites[((row+j+cells)%cells)*cells + (col+i+cells)%cells];
+      const dx = col+i+site[0]-u, dy = row+j+site[1]-v, sq = dx*dx+dy*dy;
+      if (sq < first) { second = first; first = sq; } else second = Math.min(second,sq);
+    }
+    return 255 * (1 - THREE.MathUtils.smoothstep(Math.sqrt(second)-Math.sqrt(first), .012, .13));
+  };
   const sample = (x: number, y: number, {cells, values}: typeof layers[number]) => {
     const u = x * cells / size, v = y * cells / size;
     const ix = Math.floor(u), iy = Math.floor(v);
@@ -61,7 +74,8 @@ export function makeTerrainGrain(): THREE.DataTexture {
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     const value = Math.round((0.53 * sample(x, y, layers[0]) + 0.32 * sample(x, y, layers[1]) + 0.15 * random()) * 255);
     const index = (y * size + x) * 4;
-    pixels[index] = pixels[index + 1] = pixels[index + 2] = value;
+    pixels[index] = pixels[index + 2] = value;
+    pixels[index + 1] = caustic(x,y);
     pixels[index + 3] = 255;
   }
   const texture = new THREE.DataTexture(pixels, size, size);

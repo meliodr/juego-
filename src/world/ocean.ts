@@ -45,6 +45,8 @@ export function buildSphericalOcean(uniforms: OceanUniforms): THREE.Mesh {
     name: 'Ocean with depth attenuation',
     uniforms: { ...THREE.UniformsUtils.clone(THREE.UniformsLib.fog), ...uniforms },
     fog: true,
+    side: THREE.DoubleSide,
+    forceSinglePass: true,
     transparent: true,
     depthWrite: false,
     vertexShader: `
@@ -112,6 +114,19 @@ export function buildSphericalOcean(uniforms: OceanUniforms): THREE.Mesh {
         }
         slope -= up * dot(up, slope);
         vec3 normal = normalize(up - slope);
+        if (!gl_FrontFacing) {
+          if (length(uCameraPos) > ${(PLANET_RADIUS + SEA_LEVEL + .24).toFixed(2)}) discard;
+          float incidence = max(0.,dot(-V,normal));
+          float windowLight = smoothstep(.62,.71,incidence);
+          float sunDisc = pow(max(0.,dot(normalize(-V + slope*.45), L)), 76.);
+          vec3 ceiling = mix(vec3(.008,.12,.14),vec3(.33,.69,.79),windowLight);
+          ceiling += vec3(.86,.81,.48) * sunDisc * windowLight;
+          gl_FragColor = vec4(ceiling * mix(.10,1.,day),1.);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+          #include <fog_fragment>
+          return;
+        }
 
         // Average unresolved wave normals at distance and at grazing incidence.
         // Otherwise steep Fresnel changes resolve the crossed swell into bands.

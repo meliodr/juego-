@@ -1,5 +1,6 @@
+import { PedestrianShadows } from '../character/pedestrianShadows';
+import { buildPedestrian, disposePedestrian, posePedestrian, type PedestrianFigure } from '../character/pedestrianFigure';
 import * as THREE from 'three';
-import { disposeOwnedHierarchy } from '../graphics/dispose';
 import {
   CityId,
   NpcRole,
@@ -63,8 +64,8 @@ export interface NpcAgent {
   regionId: RegionId;
   role: NpcRole;
   mesh: THREE.Group;
-  leftArm: THREE.Mesh;
-  rightArm: THREE.Mesh;
+  figure: PedestrianFigure;
+  heroNoticed: boolean;
   position: THREE.Vector3;
   up: THREE.Vector3;
   forward: THREE.Vector3;
@@ -106,6 +107,7 @@ export class NpcSystem {
 
   private readonly bodies = new Map<string, { velocity: THREE.Vector3; stagger: number }>();
   private readonly group = new THREE.Group();
+  private readonly shadows = new PedestrianShadows();
   private readonly collision: CollisionWorld;
   private readonly vehicles: VehicleSystem;
   private readonly destructibles: DestructibleSystem;
@@ -123,16 +125,13 @@ export class NpcSystem {
   private readonly _selfIgnore=new Set<string>();
   private readonly _threatWorld = new THREE.Vector3();
 
-  private readonly legMat = new THREE.MeshStandardMaterial({ color: 0x2a3038, roughness: 0.9 });
-  private readonly skinMat = new THREE.MeshStandardMaterial({ color: 0xb98b6c, roughness: 0.68 });
-  private readonly hairMat = new THREE.MeshStandardMaterial({ color: 0x1d1a18, roughness: 0.9 });
-
   constructor(
     scene: THREE.Scene,
     collision: CollisionWorld,
     vehicles: VehicleSystem,
     destructibles: DestructibleSystem
   ) {
+    this.group.add(this.shadows.mesh);
     this.collision = collision;
     this.vehicles = vehicles;
     this.destructibles = destructibles;
@@ -216,25 +215,6 @@ export class NpcSystem {
     mesh.quaternion.setFromRotationMatrix(this._mat4);
   }
 
-  private buildNpcMesh(shirtHex: number): { grp: THREE.Group; leftArm: THREE.Mesh; rightArm: THREE.Mesh } {
-    const g = new THREE.Group();
-    const shirtMat = new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.84 });
-    const legs = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.16, 0.86, 6), this.legMat);
-    legs.position.y = 0.43;
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.56, 0.22), shirtMat);
-    torso.position.y = 1.14;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 7, 7), this.skinMat);
-    head.position.y = 1.58;
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.152, 7, 5, 0, Math.PI * 2, 0, Math.PI * 0.55), this.hairMat);
-    hair.position.y = 1.6;
-    const leftArm = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.48, 0.11), shirtMat);
-    leftArm.position.set(-0.26, 1.16, 0);
-    const rightArm = leftArm.clone();
-    rightArm.position.x = 0.26;
-    g.add(legs, torso, head, hair, leftArm, rightArm);
-    return { grp: g, leftArm, rightArm };
-  }
-
   public spawnPersistentNpc(opts: {
     id: string;
     name: string;
@@ -252,7 +232,8 @@ export class NpcSystem {
   }): NpcAgent | null {
     const home = this.navNodes.get(opts.homeNodeId);
     if (!home) return null;
-    const { grp, leftArm, rightArm } = this.buildNpcMesh(opts.shirtHex);
+    const figure = buildPedestrian(opts.id, opts.shirtHex);
+    const grp = figure.root;
     const up = home.up.clone();
     const forward = new THREE.Vector3(0, 1, 0);
     parallelTransportForward(UP_Y, up, forward);
@@ -269,8 +250,8 @@ export class NpcSystem {
       regionId: opts.regionId,
       role: opts.role,
       mesh: grp,
-      leftArm,
-      rightArm,
+      figure,
+      heroNoticed: false,
       position: spawnPos.clone(),
       up,
       forward,
@@ -316,7 +297,8 @@ export class NpcSystem {
     state?: NpcRoutineState;
     activityId?: string | null;
   }): NpcAgent {
-    const { grp, leftArm, rightArm } = this.buildNpcMesh(opts.shirtHex);
+    const figure = buildPedestrian(opts.id, opts.shirtHex);
+    const grp = figure.root;
     const up = getUpAt(opts.pos);
     const forward = new THREE.Vector3(0, 1, 0);
     parallelTransportForward(UP_Y, up, forward);
@@ -332,8 +314,8 @@ export class NpcSystem {
       regionId: opts.regionId ?? (opts.cityId as RegionId),
       role: 'visitante',
       mesh: grp,
-      leftArm,
-      rightArm,
+      figure,
+      heroNoticed: false,
       position: opts.pos.clone(),
       up,
       forward,
@@ -373,7 +355,7 @@ export class NpcSystem {
       if (this.agents[i].activityId === activityId) {
         this.collision.removeBoxById(`npc_${this.agents[i].id}`);
         this.bodies.delete(this.agents[i].id);
-        disposeOwnedHierarchy(this.agents[i].mesh,new Set(),new Set([this.legMat,this.skinMat,this.hairMat]));
+        disposePedestrian(this.agents[i].figure);
         this.group.remove(this.agents[i].mesh);
         this.agents.splice(i, 1);
       }
@@ -431,7 +413,7 @@ export class NpcSystem {
   }
 
   private assignGoalToAgent(agent: NpcAgent, goalTag: string, nodeId: string): void {
-    if (!nodeId || agent.goalNodeId === nodeId && agent.lastGoalTag === goalTag) return;
+    if (!nodeId) return;
 
     // Release previous spot occupancy
     if (agent.currentNodeId) {
@@ -571,9 +553,7 @@ export class NpcSystem {
       if (a.state === 'need_help') {
         a.mesh.visible = loadedRegions.has(a.regionId);
         if (!a.mesh.visible) continue;
-        const wave = Math.sin(elapsed * 8.5 + a.phase) * 0.35;
-        a.leftArm.rotation.z = -2.4 + wave;
-        a.rightArm.rotation.z = 2.4 - wave;
+        posePedestrian(a.figure, elapsed * 7 + a.phase, 0, false, true);
         getUpAt(a.position, a.up);
         this._dir.subVectors(playerPos, a.position).addScaledVector(a.up, -this._dir.dot(a.up));
         if (this._dir.lengthSq() > 0.01) a.forward.copy(this._dir.normalize());
@@ -612,6 +592,7 @@ export class NpcSystem {
       }
 
       const dSq = a.position.distanceToSquared(playerPos);
+      if (dSq > 13 * 13) a.heroNoticed = false;
       const wantDetailed = regionLoaded && dSq < detailedSq;
 
       if (!wantDetailed) {
@@ -676,9 +657,10 @@ export class NpcSystem {
           a.calmTimer = 2.5;
           this._dir.subVectors(a.position, playerPos).addScaledVector(a.up, -this._dir.dot(a.up));
           if (this._dir.lengthSq() > 0.01) a.forward.copy(this._dir.normalize());
-        } else if (dSq < 9.5 * 9.5 && heroSpeed < 5 && a.curiousTimer <= 0) {
+        } else if (dSq < 6 * 6 && heroSpeed < 5 && !a.heroNoticed && a.curiousTimer <= 0) {
+          a.heroNoticed = true;
           a.state = 'curioso';
-          a.curiousTimer = 2.4;
+          a.curiousTimer = 1.6;
         }
       }
 
@@ -825,10 +807,12 @@ export class NpcSystem {
         a.activityTimer += dt;
       }
 
+      let walkDistance = 0;
       if (moveSpeed > 0.05) {
         const oldUp = a.up.clone();
         this._selfIgnore.clear();this._selfIgnore.add(`npc_${a.id}`);
         const hit = this.collision.sweepMove(a.position, a.forward.clone().multiplyScalar(moveSpeed * dt), 0.3, 1.68,this._selfIgnore);
+        walkDistance = Math.min(moveSpeed * dt, a.position.distanceTo(hit.position));
         a.position.copy(hit.position);
         parallelTransportForward(oldUp, getUpAt(a.position), a.forward);
         getUpAt(a.position, a.up);
@@ -837,14 +821,9 @@ export class NpcSystem {
       }
 
       parallelTransportForward(a.up, a.up, a.forward);
-      const swing =
-        moveSpeed > 0.1
-          ? Math.sin(elapsed * (moveSpeed > 3.5 ? 11 : 5.2) + a.phase) * (moveSpeed > 3.5 ? 0.72 : 0.34)
-          : Math.sin(elapsed * 2.2 + a.phase) * 0.08;
-      a.leftArm.rotation.z = -0.12;
-      a.rightArm.rotation.z = 0.12;
-      a.leftArm.rotation.x = swing;
-      a.rightArm.rotation.x = -swing;
+      a.phase += walkDistance * (moveSpeed > 3.5 ? 3.5 : 4.4);
+      posePedestrian(a.figure, a.phase + (walkDistance === 0 ? elapsed * .7 : 0),
+        dt > 0 ? walkDistance / dt : 0, a.state === 'curioso', false, dSq < (a.figure.dressed && a.figure.dressed.model.geometry === a.figure.dressed.closeGeometry ? 47 : 42) ** 2);
 
       a.mesh.position.copy(a.position);
       this.orientMesh(a.mesh, a.up, a.forward);
@@ -887,6 +866,7 @@ export class NpcSystem {
   }
 
   public updatePhysics(dt: number, loaded: Set<RegionId>): void {
+    this.shadows.mesh.count = 0;
     this.pedestrianPositionsBuf.length = 0;
     for (const a of this.agents) {
       const id = `npc_${a.id}`;
@@ -911,10 +891,16 @@ export class NpcSystem {
         this.orientMesh(a.mesh,a.up,a.forward);
         a.mesh.rotateX(Math.sin(Math.min(1,body.stagger)*Math.PI)*0.65);
       }
+      if (a.figure.dressed && a.figure.dressed.model.geometry === a.figure.dressed.closeGeometry && !(body && body.stagger > 0)) {
+        const ground = this.collision.getSupportBelow(a.position, a.up, .12, .25);
+        if (ground.surface !== 'water' && Math.abs(a.position.length() - ground.radius) < .26)
+          this.shadows.add(ground.point, a.up, a.mesh.quaternion);
+      }
       const quat = new THREE.Quaternion().setFromUnitVectors(UP_Y,a.up);
       this.collision.updateOBB(CollisionWorld.makeOrientedBox({id,center:a.position.clone().addScaledVector(a.up,0.83),quat,hx:0.29,hy:0.83,hz:0.29,surface:'concrete',isSolid:true,tag:'npc',regionId:a.regionId}));
       this.pedestrianPositionsBuf.push(a.position);
     }
+    this.shadows.mesh.instanceMatrix.needsUpdate = true;
   }
 
   public clearPhysics(): void {

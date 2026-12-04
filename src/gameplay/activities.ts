@@ -277,20 +277,15 @@ export class ActivityManager {
         enemyRoster:site.kind==='ambush'?['robot_heavy','rival_flyer']:undefined,debrisLocal:[4,.35,6],cargoLocal:[3,.35,0]});
     }
 
-    const ringGeo = new THREE.TorusGeometry(2.6, 0.12, 8, 24);
-    const beamGeo = new THREE.CylinderGeometry(0.16, 0.36, 12, 10);
+    const ringGeo = new THREE.RingGeometry(1.48, 1.56, 48);
     for (const d of this.defs) {
       const grp = new THREE.Group();
       const col = d.type === 'flight_circuit' ? 0x38bdf8 : d.type.startsWith('rescue') ? 0xf59e0b : 0x34d6b5;
-      const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.72 });
+      const mat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.72, depthWrite: false });
       const ring = new THREE.Mesh(ringGeo, mat);
-      ring.rotation.x = Math.PI * 0.5;
-      ring.position.y = 0.22;
+      ring.rotation.x = -Math.PI * 0.5;
+      ring.position.y = 0.05;
       grp.add(ring);
-
-      const beam = new THREE.Mesh(beamGeo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.26 }));
-      beam.position.y = 6.0;
-      grp.add(beam);
 
       grp.position.copy(d.triggerPos);
       grp.quaternion.setFromUnitVectors(UP_Y, d.triggerUp);
@@ -680,9 +675,8 @@ export class ActivityManager {
     for (const d of this.defs) {
       const m = this.triggerMarkers.get(d.id);
       if (!m) continue;
-      const show = this.showEncounters && this.activeId === null && this.available(d) && d.triggerPos.distanceToSquared(playerPos)<800*800;
-      m.visible = show;
-      if (show) m.scale.setScalar(1 + Math.sin(elapsed * 3.2) * 0.08);
+      m.visible = this.showEncounters && this.activeId === null && this.available(d)
+        && d.triggerPos.distanceToSquared(playerPos) < 120 * 120;
     }
 
     if (!this.activeId) return;

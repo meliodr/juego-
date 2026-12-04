@@ -1,0 +1,29 @@
+{
+  "source": "Produccion-Arte-Planeta01/UrbanKit/UrbanStreetKit.glb",
+  "sourceSHA256": "6a7871b27db15906b9ce16e2b81a1aa90faefc87603ada25e2ae0f214e7de644",
+  "sources": [
+    {
+      "asset": "modular_urban_apartments_facade",
+      "url": "https://polyhaven.com/a/modular_urban_apartments_facade",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "asphalt_04",
+      "url": "https://polyhaven.com/a/asphalt_04",
+      "license": "CC0-1.0"
+    },
+    {
+      "asset": "concrete_pavement_03",
+      "url": "https://polyhaven.com/a/concrete_pavement_03",
+      "license": "CC0-1.0"
+    }
+  ],
+  "changes": "Selección de los módulos de ventana, cornisa, vestíbulo y comercio del kit integrado. Texturas de material reducidas para web, geometría original, cristal opaco para evitar otra pasada de escena. Calzada y loseta extraídas del mismo GLB y reducidas a 768 px para color y 512 px para normales.",
+  "files": {
+    "asphalt_04_diff_1k.jpg": "cc7c68cdbd0360d5091a5decc4a20db6a6b119f0160353b4c392d21501e970f6",
+    "asphalt_04_nor_gl_1k.jpg": "30b0d309112a052ddd9681ea81a20ef397441d17a7b53475dc728e26a8975965",
+    "concrete_pavement_03_diff_1k.jpg": "1c35dd629ba218a03c0ae92c60f69413d15967928a91fd9346d73eb80913498b",
+    "concrete_pavement_03_nor_gl_1k.jpg": "6ba96c3974e8dc0cff91c9f66abe59c86e324986bb433ec78a4ea3a7905d3d2c",
+    "shopfronts.glb": "22a8f982830ebc5c2f3df2d80ccba1fa7363f474bdb0ae005560002392c3a126"
+  }
+}

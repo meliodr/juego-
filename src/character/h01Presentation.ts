@@ -5,7 +5,8 @@ import { ArmGrip } from './armGrip';
 import { fitH01Undersuit } from './h01SuitFit';
 
 type Drivers = Record<'spine' | 'chest' | 'head' | 'leftShoulder' | 'rightShoulder' |
-  'leftElbow' | 'rightElbow' | 'leftHip' | 'rightHip' | 'leftKnee' | 'rightKnee', THREE.Group>;
+  'leftElbow' | 'rightElbow' | 'leftHip' | 'rightHip' | 'leftKnee' | 'rightKnee' |
+  'leftBoot' | 'rightBoot', THREE.Object3D>;
 
 interface JointMapping {
   bone: THREE.Bone;
@@ -31,6 +32,9 @@ export class H01Presentation {
   private readonly eyeSockets: THREE.Object3D[];
   private readonly soleSockets: THREE.Object3D[] = [];
   private readonly handBones: THREE.Bone[];
+  private readonly fingerJoints: Array<{bone: THREE.Bone; bind: THREE.Quaternion;
+    axis: THREE.Vector3; range: number; hand: number}> = [];
+  private readonly fistTwist = new THREE.Quaternion();
   private readonly gripArms: Array<{upper: THREE.Bone; lower: THREE.Bone; palm: THREE.Object3D}>;
   private readonly armGrip = new ArmGrip();
   private readonly torsoSeam: THREE.Bone;
@@ -69,6 +73,22 @@ export class H01Presentation {
     this.faceHead = this.requireBone(face, 'head');
     this.suitFit = fitH01Undersuit(scene);
     this.handBones = [bodyBone('hand_r'), bodyBone('hand_l')];
+    for (const [index, side] of ['r', 'l'].entries()) {
+      const point = (name: string) => bodyBone(name + '_' + side).getWorldPosition(new THREE.Vector3());
+      const wrist = point('hand');
+      const along = point('middle_01').sub(wrist).normalize();
+      const normal = point('index_01').sub(point('pinky_01')).cross(along).normalize();
+      // In the asset's A pose both palms face inward.
+      if (normal.x * wrist.x > 0) normal.negate();
+      for (const digit of ['index', 'middle', 'ring', 'pinky']) {
+        const phalanges = [1,2,3].map(n => bodyBone(`${digit}_0${n}_${side}`));
+        const bend = phalanges[1].getWorldPosition(new THREE.Vector3())
+          .sub(phalanges[0].getWorldPosition(new THREE.Vector3())).cross(normal).normalize();
+        phalanges.forEach((bone, n) => this.fingerJoints.push({ bone, bind:bone.quaternion.clone(),
+          axis:bend.clone().applyQuaternion(bone.getWorldQuaternion(new THREE.Quaternion()).invert()),
+          range:[.91, 1.18, .73][n], hand:index }));
+      }
+    }
     this.gripArms = ['r', 'l'].map((side, index) => {
       const hand = this.handBones[index];
       const fingers = bodyBone(`middle_01_${side}`);
@@ -134,14 +154,15 @@ export class H01Presentation {
       mapping(skin,'spine_03',drivers.chest);
       mapping(skin,'head',drivers.head);
     }
-    for (const [side, shoulder, elbow, hip, knee] of [
-      ['l',drivers.rightShoulder,drivers.rightElbow,drivers.rightHip,drivers.rightKnee],
-      ['r',drivers.leftShoulder,drivers.leftElbow,drivers.leftHip,drivers.leftKnee],
+    for (const [side, shoulder, elbow, hip, knee, foot] of [
+      ['l',drivers.rightShoulder,drivers.rightElbow,drivers.rightHip,drivers.rightKnee,drivers.rightBoot],
+      ['r',drivers.leftShoulder,drivers.leftElbow,drivers.leftHip,drivers.leftKnee,drivers.leftBoot],
     ] as const) {
       mapping(this.bodySkin,`upperarm_${side}`,shoulder,`lowerarm_${side}`);
       mapping(this.bodySkin,`lowerarm_${side}`,elbow,`hand_${side}`);
       mapping(this.bodySkin,`thigh_${side}`,hip,`calf_${side}`);
       mapping(this.bodySkin,`calf_${side}`,knee,`foot_${side}`);
+      mapping(this.bodySkin,`foot_${side}`,foot);
     }
   }
 
@@ -189,6 +210,13 @@ export class H01Presentation {
       this.armGrip.solve(upper, lower, palm, contacts[index], body, index === 0 ? -1 : 1));
   }
 
+  setClosedHands(left: number, right: number): void {
+    for (const joint of this.fingerJoints) {
+      this.fistTwist.setFromAxisAngle(joint.axis, joint.range * (joint.hand === 0 ? left : right));
+      joint.bone.quaternion.copy(joint.bind).multiply(this.fistTwist);
+    }
+  }
+
   getGrippingPalms(): THREE.Vector3[] {
     return this.gripArms.map(({palm}) => palm.getWorldPosition(new THREE.Vector3()));
   }
@@ -208,6 +236,7 @@ export class H01Presentation {
         seamErrorM: this.torsoSeam.getWorldPosition(this.a).distanceTo(this.faceSeam.getWorldPosition(this.b)),
       },
       eyes:this.eyeSockets.map(local), hands:this.handBones.map(local), soles:this.soleSockets.map(local),
+      shoulders:this.gripArms.map(arm => local(arm.upper)),
     };
   }
 }

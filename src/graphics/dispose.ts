@@ -7,6 +7,7 @@ export function disposeOwnedHierarchy(root:THREE.Object3D,
   const geometry=new Set<THREE.BufferGeometry>(),materials=new Set<THREE.Material>();
   root.traverse(o=>{
     if(!(o instanceof THREE.Mesh))return;
+    if(o instanceof THREE.InstancedMesh)o.dispose();
     if(!sharedGeometry.has(o.geometry))geometry.add(o.geometry);
     for(const m of Array.isArray(o.material)?o.material:[o.material])if(!sharedMaterials.has(m))materials.add(m);
   });

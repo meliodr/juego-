@@ -196,8 +196,10 @@ html, body, #app {
 }
 
 .free-roam #hud-trust-pill,
-.free-roam #hud-fps,
-.free-roam #hud-input-mode { display: none; }
+#hud-fps, #hud-input-mode, #hud-top-controls { display: none; }
+
+.diagnostics-open #hud-fps, .diagnostics-open #hud-input-mode,
+.diagnostics-open #hud-top-controls { display: block; }
 
 .free-roam .hud-city-bar {
   border-color: rgba(236, 225, 195, 0.32);
@@ -508,6 +510,20 @@ html, body, #app {
   margin-bottom: 2px;
 }
 
+.hud-objective.nearby {
+  align-self: flex-start;
+  border-radius: 3px;
+  padding: 6px 10px;
+}
+
+.hud-objective.nearby .hud-obj-kicker,
+.hud-objective.nearby .hud-obj-desc { display: none; }
+.hud-objective.nearby .hud-obj-hint {
+  padding: 0;
+  margin-top: 2px;
+  border: 0;
+}
+
 .hud-obj-title {
   font-size: 14px;
   font-weight: 700;
@@ -566,6 +582,12 @@ html, body, #app {
   font-weight: 700;
   margin-bottom: 5px;
 }
+
+.encounter-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.encounter-buttons .btn { border-color: #d89c5c70; background: #493522a6; }
+.map-encounter { grid-column: 1 / -1; padding: 5px 10px; color: #f5cea2; font-size: 12px; }
+.colossus-arms { display: none; }
+.has-colossus .colossus-arms { display: block; margin-top: 6px; font-size: 11px; color: #f9d9b2; }
 
 .enemy-hp-track {
   height: 7px;
@@ -693,7 +715,8 @@ html, body, #app {
 
 .speed-bars {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: 5px;
 }
 
@@ -837,7 +860,31 @@ html, body, #app {
 }
 
 /* QA polish: clear tactical radar, target brackets and power status. */
-#minimap-canvas { width: 210px; height: 210px; filter: drop-shadow(0 4px 14px #0009); }
+#minimap-canvas { width: clamp(120px, 13vw, 171px); height: auto; filter: drop-shadow(0 3px 8px #0007); }
+.hud-city-bar, .free-roam .hud-city-bar, #hud-clock, .minimap-caption {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  backdrop-filter: none;
+  color: white;
+  text-shadow: 0 1px 3px #101419, 0 1px 8px #101419e0;
+}
+.hud-city-name, .free-roam .hud-city-name {
+  font-family: Georgia, serif;
+  color: #fff9e8;
+  font-size: clamp(20px, 2vw, 29px);
+  font-style: italic;
+  font-weight: 500;
+  letter-spacing: -.03em;
+}
+.hud-trust-pill { color: #fff7e9; font-variant-numeric: tabular-nums; }
+#hud-clock { font-size: 15px; font-variant-numeric: tabular-nums; font-weight: 600; }
+.hud-telemetry { width: clamp(165px, 17vw, 220px); background: linear-gradient(90deg, #111c24a8, #0d171eca); border: 0; border-radius: 3px; }
+.hud-toast { top: 64px; }
+.hud-combat-bar.has-colossus { top: 14px; }
+.hud-toast.encounter-toast { top: 92px; max-width: min(580px, 85vw); text-align: center; }
+.has-colossus ~ .laser-status { bottom: 88px; }
+.flight-opening .menu-card { max-height: 84vh; }
 .target-lock { position:fixed; width:58px; height:64px; transform:translate(-50%,-50%); border:2px solid #ffca58; border-radius:12px; box-shadow:0 0 12px #f59e0b55; pointer-events:none; }
 .target-lock span { position:absolute; bottom:70px; left:50%; transform:translateX(-50%); white-space:nowrap; font:700 10px system-ui; color:#ffe6a3; text-shadow:0 2px 3px #000; }
 .laser-status { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); padding:7px 12px; border:1px solid #ffffff26; border-radius:8px; background:#0c1b2bd9; font:11px system-ui; pointer-events:none; }

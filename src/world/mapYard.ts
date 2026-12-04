@@ -23,6 +23,7 @@ type Stock = {
   health: number;
   resistance: number;
   tint: number;
+  flammable?: boolean;
 };
 
 const REGION = 'zona_pruebas';
@@ -35,14 +36,14 @@ const CONNECTOR_Z = -43;
 const CANOPY = 'district_canopy';
 
 const STOCK = {
-  barrel: { label: 'Bidón plástico', file: 'Barrel_02.glb', size: [0.4882, 0.88, 0.4846], kg: 18, family: 'plastic', surface: 'concrete', health: 24, resistance: 6, tint: 0x415f76 },
+  barrel: { label: 'Bidón inflamable', file: 'Barrel_02.glb', size: [0.4882, 0.88, 0.4846], kg: 18, family: 'plastic', surface: 'concrete', health: 24, resistance: 6, tint: 0x99482f, flammable: true },
   generator: { label: 'Generador portátil', file: 'portable_generator.glb', size: [0.8183, 0.5769, 0.564], kg: 50, family: 'machine', surface: 'metal', health: 50, resistance: 16, tint: 0x8d6940 },
   barrier: { label: 'Barrera metálica', file: 'fk_traffic_barrier_2m.glb', size: [2, 0.45, 0.3], kg: 36, family: 'metal', surface: 'metal', health: 37, resistance: 11, tint: 0xc6a142 },
   pallet: { label: 'Palé de madera', file: 'fk_pallet_wood.glb', size: [1.2, 0.144, 0.8], kg: 22, family: 'wood', surface: 'wood', health: 23, resistance: 5, tint: 0xa78965 },
   carton: { label: 'Caja de cartón', file: 'fk_box_closed.glb', size: [0.604, 0.4012, 0.4008], kg: 8, family: 'cardboard', surface: 'wood', health: 12, resistance: 2, tint: 0xa87b55 },
   smallCarton: { label: 'Paquete pequeño', file: 'fk_item_box.glb', size: [0.3, 0.20, 0.2012], kg: 3, family: 'cardboard', surface: 'wood', health: 9, resistance: 2, tint: 0xb0916b },
   cone: { label: 'Cono de tráfico', file: 'gs_cone_traffic.glb', size: [0.36, 0.70, 0.36], kg: 4, family: 'plastic', surface: 'concrete', health: 18, resistance: 4, tint: 0xcc6d38 },
-  drum: { label: 'Bidón de acero', file: 'fk_barrel_steel.glb', size: [0.601, 0.88, 0.601], kg: 27, family: 'metal', surface: 'metal', health: 36, resistance: 10, tint: 0x477393 },
+  drum: { label: 'Bidón de combustible', file: 'fk_barrel_steel.glb', size: [0.601, 0.88, 0.601], kg: 27, family: 'metal', surface: 'metal', health: 36, resistance: 10, tint: 0x99482f, flammable: true },
   jerry: { label: 'Garrafa de acero vacía', file: 'gs_jerry_can.glb', size: [0.336, 0.47243, 0.158], kg: 5, family: 'metal', surface: 'metal', health: 25, resistance: 7, tint: 0x67664b },
   tire: { label: 'Neumático', file: 'gs_tire.glb', size: [0.206, 0.654, 0.654], kg: 12, family: 'rubber', surface: 'concrete', health: 34, resistance: 13, tint: 0x3d4144 },
   oil: { label: 'Envase de aceite vacío', file: 'gs_prod_oil_5l_a.glb', size: [0.2, 0.328, 0.12], kg: 2, family: 'plastic', surface: 'concrete', health: 12, resistance: 3, tint: 0x85836b },
@@ -72,6 +73,8 @@ export class MapYard {
   private readonly group = new THREE.Group();
   private readonly frame: TangentFrame;
   private readonly sources = new Map<string, Promise<THREE.Group>>();
+  private readonly drumBand = new THREE.CylinderGeometry(1,1,1,24,1,true);
+  private drumLabel?: THREE.MeshStandardMaterial;
   private readonly slots: AssetSlot[] = [];
   private readonly assets: Array<{ id: string; load: () => Promise<void> }> = [];
   private readonly props: Array<{ prop: SharedPhysicsProp; family: YardFragmentStyle }> = [];
@@ -183,7 +186,7 @@ export class MapYard {
       ['carton', STOCK.carton, [[-46.8, -50.7], [-45.2, -53.0], [-46.8, -55.5], [-43.9, -51.3], [-43.8, -54.1], [-44.1, -56.8]]],
       ['small_carton', STOCK.smallCarton, [[-45.6, -48.8], [-44, -48.4], [-42.5, -48.9]]],
       ['cone', STOCK.cone, [[-57.2, -49.4], [-50.5, -49.5], [-57.1, -46.0], [-50.4, -46.1]]],
-      ['steel_drum', STOCK.drum, [[-46.8, -53.1], [-65.9, -46.8], [-63.7, -45.6]]],
+      ['steel_drum', STOCK.drum, [[-50.2, -54.2], [-65.9, -46.8], [-63.7, -45.6]]],
       ['jerry', STOCK.jerry, [[-59.5, -47.2], [-60.7, -45.7], [-62.8, -48.0]]],
       ['tire', STOCK.tire, [[-46.6, -45.9], [-44.7, -45.8], [-42.6, -45.6]]],
       ['oil', STOCK.oil, [[-47.8, -58.0], [-46.5, -58.5], [-45.4, -59.5]]],
@@ -263,8 +266,6 @@ export class MapYard {
     this.place(spec.x, DECK_Y + 0.025, spec.z, pos, facing, spec.yaw);
     const up = getUpAt(pos);
     const heading = new THREE.Vector3(0, 0, 1).applyQuaternion(facing).projectOnPlane(up).normalize();
-    // The vehicle constructor transports headings from the canonical Y-up plane to its local up.
-    heading.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(up, THREE.Object3D.DEFAULT_UP));
     const [length, height, width] = spec.size;
     const vehicle = this.vehicles.spawnVehicleWorld({
       id, label: spec.label, cityId: REGION, regionId: REGION, variant: spec.variant, pos, up, forward: heading,
@@ -326,13 +327,37 @@ export class MapYard {
       placement: { position, quaternion },
       size, mass: kg / 1000, colorHex: tint, surface, collisionShape: 'box', permanent: true,
       breakage: {
-        health, resistance, dustColor: tint, fragmentLabel: FRAGMENT_LABELS[family],
+        health, resistance, dustColor: tint, flammable:stock.flammable, fragmentLabel: FRAGMENT_LABELS[family],
         makeFragment: (index, dimensions) => makeYardFragment(family, index, dimensions),
       },
     });
     this.props.push({ prop, family });
+    if (stock.flammable) {
+      this.drumLabel ??= this.makeDrumLabel();
+      const band = new THREE.Mesh(this.drumBand,this.drumLabel);
+      band.scale.set(size[0]*.519,size[1]*.32,size[2]*.519);
+      band.position.y=size[1]*.04;
+      prop.mesh.add(band);
+    }
     this.queueVisual(id, file, prop.mesh.children[0] as THREE.Mesh);
     return prop;
+  }
+
+  private makeDrumLabel(): THREE.MeshStandardMaterial {
+    const canvas=document.createElement('canvas');
+    canvas.width=256; canvas.height=96;
+    const ctx=canvas.getContext('2d')!;
+    ctx.fillStyle='#af492e';ctx.fillRect(0,0,256,96);
+    ctx.fillStyle='#dca653';ctx.fillRect(0,0,256,7);ctx.fillRect(0,89,256,7);
+    ctx.beginPath();ctx.moveTo(40,10);ctx.lineTo(75,48);ctx.lineTo(40,84);ctx.lineTo(6,48);ctx.closePath();
+    ctx.fillStyle='#f4dcad';ctx.fill();
+    ctx.beginPath();ctx.moveTo(40,23);ctx.bezierCurveTo(45,38,64,45,50,63);
+    ctx.bezierCurveTo(30,78,19,55,32,43);ctx.quadraticCurveTo(34,50,39,49);ctx.quadraticCurveTo(34,37,40,23);
+    ctx.fillStyle='#482c23';ctx.fill();
+    ctx.fillStyle='#fff0cc';ctx.font='bold 23px sans-serif';ctx.fillText('INFLAMABLE',81,55);
+    const map=new THREE.CanvasTexture(canvas);
+    map.colorSpace=THREE.SRGBColorSpace;map.wrapS=THREE.RepeatWrapping;map.repeat.x=3;map.anisotropy=4;
+    return new THREE.MeshStandardMaterial({map,roughness:.86,metalness:.08});
   }
 
   private queueVisual(id: string, file: string, proxy: THREE.Mesh, nodeName?: string, groundAlign = false): void {
@@ -443,7 +468,7 @@ export class MapYard {
   private propStates(area: 'yard' | 'district') {
     return this.props.filter(({ prop }) => prop.id.startsWith(`${area}_`)).map(({ prop, family }) => ({
       ...this.propState(prop), family, status: this.statusOf(prop.id),
-      breakable: Boolean(prop.breakage), broken: Boolean(prop.broken), health: prop.hp, maxHealth: prop.maxHp,
+      breakable: Boolean(prop.breakage), flammable: Boolean(prop.breakage?.flammable), broken: Boolean(prop.broken), health: prop.hp, maxHealth: prop.maxHp,
     }));
   }
 
@@ -458,6 +483,7 @@ export class MapYard {
       ready: slots.every(slot => slot.status === 'loaded'), active: this.contains(position), start: this.start.toArray(), forward: this.forward.toArray(),
       deckUp: this.frame.up.toArray(),
       props: this.propStates('yard'),
+      explosions: this.destructibles.getExplosionState(),
       fragments: this.fragmentsFor('yard'),
       targets: [{
         id: this.gate.id, broken: this.gate.broken,
@@ -493,6 +519,7 @@ export class MapYard {
         dimensions: [vehicle.halfWidth * 2, vehicle.halfHeight * 2, vehicle.halfLength * 2],
       })),
       props: this.propStates('district'),
+      explosions: this.destructibles.getExplosionState(),
       buildings: [
         ...this.districtPassages.map(({ id, entry, exit }) => ({
           ...itemState(id), kind: 'gate', supports: [], entry: point(entry.x, entry.z), exit: point(exit.x, exit.z),

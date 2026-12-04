@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { AABBCollider, OBBCollider, RegionId, SurfaceType } from '../types';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
+import { terrainDamage } from './terrainDamage';
 import {
   PLANET_RADIUS,
   SEA_LEVEL,
@@ -42,6 +43,7 @@ export interface OrientedBodySweep {
 }
 
 const IDENTITY_QUAT = new THREE.Quaternion();
+export type WaterSupport = 'surface' | 'seabed';
 
 export class CollisionWorld {
   private colliders = new Map<string, OBBCollider>();
@@ -349,13 +351,17 @@ export class CollisionWorld {
     radius = GAMEPLAY_CONFIG.physics.heroRadius,
     stepAllowance = GAMEPLAY_CONFIG.physics.stepAllowance,
     ignoreId?: string | null,
-    supportTags?: ReadonlySet<OBBCollider['tag']>
+    supportTags?: ReadonlySet<OBBCollider['tag']>,
+    water: WaterSupport = 'surface'
   ): { radius: number; point: THREE.Vector3; surface: SurfaceType; colliderId: string | null } {
     const up = upDir ?? getUpAt(feetPos, this._curUp);
     const feetR = feetPos.length();
     const rawElev = getPlanetElevation(up);
-    let bestR = PLANET_RADIUS + Math.max(SEA_LEVEL - 0.15, rawElev);
-    let bestSurface: SurfaceType = getPlanetSurface(up);
+    let bestR = PLANET_RADIUS + (water === 'seabed' ? rawElev : Math.max(SEA_LEVEL - 0.15, rawElev));
+    const chamber = terrainDamage.tunnelSection(feetPos, up, 0.08, radius * 0.35);
+    if (chamber && feetR <= chamber.ceiling + 0.02) bestR = Math.min(bestR, chamber.floor);
+    let bestSurface: SurfaceType = getPlanetSurface(up, rawElev);
+    if (water === 'seabed' && rawElev < SEA_LEVEL) bestSurface = 'sand';
     let bestId: string | null = null;
 
     this.queryNearInto3D(feetPos.x, feetPos.y, feetPos.z, radius + 5.0 + stepAllowance, this._supNearby);
@@ -416,7 +422,8 @@ export class CollisionWorld {
     radius: number,
     height: number,
     ignoreIds?: ReadonlySet<string>,
-    allowStep = true
+    allowStep = true,
+    water: WaterSupport = 'surface'
   ): SweepHit {
     const dist = delta.length();
     const maxStep = Math.min(GAMEPLAY_CONFIG.physics.maxSweepStep, Math.max(0.24, radius * 0.72));
@@ -451,13 +458,39 @@ export class CollisionWorld {
       }
 
       const rawElev = getPlanetElevation(this._curUp);
-      const groundR = PLANET_RADIUS + Math.max(SEA_LEVEL + 0.05, rawElev);
+      let groundR = PLANET_RADIUS + (water === 'seabed' ? rawElev : Math.max(SEA_LEVEL + 0.05, rawElev));
+      if (r < groundR + height) {
+        // Enter through the open side of the hill. Crossing a ceiling from above still hits the hilltop.
+        const clearance = terrainDamage.tunnelSection(pos, this._curUp, maxStep + 0.05, radius * 0.35);
+        if (clearance && this._stepStart.length() <= clearance.ceiling + 0.03) {
+          groundR = Math.min(groundR, clearance.floor);
+          const roof = clearance.ceiling;
+          if (roof < PLANET_RADIUS + rawElev && r + height > roof) {
+            pos.copy(this._curUp).multiplyScalar(Math.max(groundR, roof - height));
+            hitAny = hitSolid = true;
+            hitNormal.copy(this._curUp).negate();
+            const rise = this._stepDelta.dot(this._curUp);
+            if (rise > 0) this._stepDelta.addScaledVector(this._curUp, -rise);
+            firstSolid ??= { colliderId: null, tag: null, normal: hitNormal.clone(), point: pos.clone(),
+              position: pos.clone(), fraction: s / steps };
+          }
+        } else if (r < groundR - 0.1 && terrainDamage.tunnelSection(this._stepStart, getUpAt(this._stepStart, this._sampleDir), 0.05, radius * 0.35)) {
+          // The next radial column misses the tunnel at its side. Block the lateral step inside the passage.
+          pos.copy(this._stepStart);
+          hitNormal.copy(this._stepDelta).normalize().negate();
+          hitAny = hitSolid = true;
+          firstSolid ??= { colliderId: null, tag: null, normal: hitNormal.clone(), point: pos.clone(),
+            position: pos.clone(), fraction: s / steps };
+          this._stepDelta.set(0, 0, 0);
+          continue;
+        }
+      }
       if (r < groundR) {
         pos.copy(this._curUp).multiplyScalar(groundR);
         hitAny = true;
         hitGround = true;
         hitNormal.copy(this._curUp);
-        hitSurface = getPlanetSurface(this._curUp);
+        hitSurface = water === 'seabed' && rawElev < SEA_LEVEL ? 'sand' : getPlanetSurface(this._curUp, rawElev);
         const radStep = this._stepDelta.dot(this._curUp);
         if (radStep < 0) {
           this._stepDelta.addScaledVector(this._curUp, -radStep);
@@ -676,6 +709,7 @@ export class CollisionWorld {
     targetRotation: THREE.Quaternion,
     ignoreIds?: ReadonlySet<string>,
     followingRoad = false,
+    water: WaterSupport = 'surface',
   ): OrientedBodySweep {
     const angle = rotation.angleTo(targetRotation);
     // Spell out the volume tested throughout the rotation. Half extents grow
@@ -684,11 +718,11 @@ export class CollisionWorld {
     const oldUp = new THREE.Vector3(0, 1, 0).applyQuaternion(rotation);
     const newUp = new THREE.Vector3(0, 1, 0).applyQuaternion(targetRotation);
     const pitchRollMargin = Math.min(half.length() * oldUp.angleTo(newUp), angularMargin);
-    let hit = this.sweepBoxTranslation(center, delta, half, rotation, ignoreIds, followingRoad);
+    let hit = this.sweepBoxTranslation(center, delta, half, rotation, ignoreIds, followingRoad, water);
     let rotated = true;
     if (angle > 1e-4) {
       const envelope = half.clone().add(new THREE.Vector3(angularMargin, pitchRollMargin, angularMargin));
-      const angularHit = this.sweepBoxTranslation(center, delta, envelope, rotation, ignoreIds, followingRoad);
+      const angularHit = this.sweepBoxTranslation(center, delta, envelope, rotation, ignoreIds, followingRoad, water);
       rotated = !angularHit.hitSolid && (!angularHit.hitGround || Math.abs(oldUp.dot(angularHit.normal)) > 0.95);
       if (rotated && angularHit.position.distanceToSquared(hit.position) > 1e-8) hit = angularHit;
     }
@@ -702,6 +736,7 @@ export class CollisionWorld {
     rotation: THREE.Quaternion,
     ignoreIds: ReadonlySet<string> | undefined,
     followingRoad: boolean,
+    water: WaterSupport,
     slideOnGround = true,
   ): Omit<OrientedBodySweep, 'rotated'> {
     const travel = delta.length();
@@ -730,7 +765,10 @@ export class CollisionWorld {
     const bodyDown = half.x * Math.abs(radial.dot(this._bodyAxis.set(1, 0, 0).applyQuaternion(rotation)))
       + half.y * Math.abs(radial.dot(this._bodyAxis.set(0, 1, 0).applyQuaternion(rotation)))
       + half.z * Math.abs(radial.dot(this._bodyAxis.set(0, 0, 1).applyQuaternion(rotation)));
-    const ground = PLANET_RADIUS + Math.max(SEA_LEVEL + 0.05, getPlanetElevation(radial)) + bodyDown;
+    const elevation = getPlanetElevation(radial);
+    const terrain = PLANET_RADIUS + (water === 'seabed' ? elevation : Math.max(SEA_LEVEL + 0.05, elevation));
+    const cavity = terrainDamage.tunnelSection(position, radial, 0.03);
+    const ground = Math.min(terrain, cavity?.floor ?? terrain) + bodyDown;
     const onTerrain = position.length() < ground;
     if (onTerrain) position.copy(radial).multiplyScalar(ground);
     if (collider && separation > 0) position.addScaledVector(normal, separation);
@@ -741,7 +779,7 @@ export class CollisionWorld {
       remainder.addScaledVector(normal, -Math.min(0, remainder.dot(normal)));
       if (remainder.lengthSq() > 1e-8) {
         // Spend the rest of this step moving along the deck, still checking walls.
-        const slide = this.sweepBoxTranslation(position, remainder, half, rotation, ignoreIds, followingRoad, false);
+        const slide = this.sweepBoxTranslation(position, remainder, half, rotation, ignoreIds, followingRoad, water, false);
         if (slide.hitSolid) return { ...slide, hitGround: true };
         position.copy(slide.position);
       }
@@ -844,7 +882,7 @@ export class CollisionWorld {
       if (d > distance) break;
       point.copy(origin).addScaledVector(delta, i / 40);
       const up = getUpAt(point);
-      if (point.length() < PLANET_RADIUS + Math.max(SEA_LEVEL, getPlanetElevation(up))) {
+      if (point.length() < PLANET_RADIUS + getPlanetElevation(up) && !terrainDamage.tunnelSection(point, up, 0)) {
         distance = d; colliderId = 'terrain'; tag = 'road'; break;
       }
     }
@@ -869,8 +907,8 @@ export class CollisionWorld {
       const t = i / terrainSamples;
       this._samplePt.copy(origin).addScaledVector(this._rayDir, t);
       getUpAt(this._samplePt, this._sampleDir);
-      const minR = PLANET_RADIUS + Math.max(SEA_LEVEL, getPlanetElevation(this._sampleDir)) + 0.55;
-      if (this._samplePt.length() < minR) {
+      const minR = PLANET_RADIUS + getPlanetElevation(this._sampleDir) + 0.55;
+      if (this._samplePt.length() < minR && !terrainDamage.tunnelSection(this._samplePt, this._sampleDir, 0, padding)) {
         bestT = Math.min(bestT, Math.max(0.002, t - 0.08));
         break;
       }

@@ -70,6 +70,8 @@ const initialScale = new THREE.Vector3().setFromMatrixScale(canopyMatrix).length
 assert(!candidate.breakOnContact(tree.id, 10, movement), 'Un golpe débil no derriba el tronco');
 assert(candidate.breakOnContact(tree.id, 24, movement));
 assert(!collision.queryNear(tree.pos.x, tree.pos.y, tree.pos.z, 3).some(box => box.id === tree.id));
+// The crown stays attached while the trunk falls, then both instances disappear.
+for (let frame = 0; frame < 80; frame++) candidate.update(1 / 60, start, highSpeed);
 chunk.crown.getMatrixAt(tree.index, canopyMatrix);
 assert.equal(new THREE.Vector3().setFromMatrixScale(canopyMatrix).length(), 0, 'La copa no se debe quedar flotando');
 const saved = candidate.getBrokenIds();

@@ -13,8 +13,11 @@ export interface HeroAnimInput {
   isGrounded: boolean;
   speedActual: number;
   horizontalSpeed: number;
+  strideCycles: number;
   verticalSpeed: number;
   turnRate: number;
+  flightBank: number; // radians from lateral acceleration in the tangent plane
+  brakeCompression: number;
   flightBoost: number;
   localLateral: number;
   localForward: number;
@@ -60,6 +63,30 @@ interface JointRig {
   rightBoot: THREE.Mesh<THREE.BoxGeometry>;
 }
 
+interface Footfall { hip: number; knee: number; ankle: number }
+
+// Follow the planted sole in distance space. Its return stroke has toe clearance.
+function walkingFoot(phase: number, stride: number, result: Footfall): void {
+  const stance = .58;
+  phase -= Math.floor(phase);
+  const swinging = phase > stance;
+  const u = swinging ? (phase - stance) / (1 - stance) : phase / stance;
+  const reach = stride * stance * .5;
+  const footZ = swinging ? THREE.MathUtils.lerp(-reach, reach, u * u * (3 - 2 * u)) : reach * (1 - 2 * u);
+  const clearance = swinging ? .15 * Math.sin(u * Math.PI) ** 1.3 : 0;
+  const drop = .79 - .095 * Math.abs(2 * u - 1) ** 2 - clearance;
+  const length = Math.min(.869, Math.hypot(footZ, drop));
+  const thigh = .44, shin = .43;
+  result.hip = -Math.atan2(footZ, drop) - Math.acos(THREE.MathUtils.clamp(
+    (thigh * thigh + length * length - shin * shin) / (2 * thigh * length), -1, 1));
+  result.knee = Math.acos(THREE.MathUtils.clamp(
+    (length * length - thigh * thigh - shin * shin) / (2 * thigh * shin), -1, 1));
+  const footPitch = swinging
+    ? THREE.MathUtils.lerp(.53, -.19, THREE.MathUtils.smoothstep(u, 0, .8))
+    : -.19 * (1 - THREE.MathUtils.smoothstep(u, 0, .18)) + .53 * THREE.MathUtils.smoothstep(u, .7, 1);
+  result.ankle = footPitch - result.hip - result.knee;
+}
+
 export class HeroCharacter {
   public readonly root = new THREE.Group();
   public readonly bodyPivot = new THREE.Group();
@@ -75,10 +102,12 @@ export class HeroCharacter {
   private groundContact = 1;
   private readonly armGrip = new ArmGrip();
   private readonly soleCorner = new THREE.Vector3();
-  private walkPhase = 0;
   private smoothPitch = 0;
   private smoothBank = 0;
   private smoothBodyY = 0.99;
+  private readonly leftFoot: Footfall = { hip: 0, knee: 0, ankle: 0 };
+  private readonly rightFoot: Footfall = { hip: 0, knee: 0, ankle: 0 };
+  private readonly handClosure = new THREE.Vector2(.14, .14);
 
   constructor(initialHero: HeroId = 'H01') {
     this.heroId = initialHero;
@@ -669,6 +698,7 @@ export class HeroCharacter {
     let rShX = 0, rShZ = 0.1, rElX = -0.14;
     let lHipX = 0, lHipZ = -0.04, lKneeX = 0.06;
     let rHipX = 0, rHipZ = 0.04, rKneeX = 0.06;
+    let lAnkle = 0, rAnkle = 0, weightShift = 0;
 
     const t = input.elapsed;
 
@@ -679,19 +709,17 @@ export class HeroCharacter {
       case 'sprint': {
         useFootContact = true;
         const speed = input.horizontalSpeed;
-        const moving = smoothstep(speed, 0.12, 3.4);
-        const running = smoothstep(speed, 3.6, 20);
+        const moving = smoothstep(speed, 0.12, 1.75);
+        const running = smoothstep(speed, 2.1, 9);
         const turn = clamp(input.turnRate / 7, -1, 1);
         const pivot = (1 - moving) * smoothstep(Math.abs(input.turnRate), 0.64, 5.2);
         const forward = input.localForward * moving;
         const lateral = input.localLateral * moving;
         const backward = Math.max(0, -forward);
         const sideStep = Math.abs(lateral);
-        const stride = lerp(1.85, 4.95, running) * (1 - 0.24 * backward - 0.18 * sideStep);
-        const cycleRate = speed / stride + 1.6 * pivot;
-        this.walkPhase = (this.walkPhase + cycleRate * safeDt * Math.PI * 2) % (Math.PI * 2);
-        const s = Math.sin(this.walkPhase);
-        const c = Math.cos(this.walkPhase);
+        const phase = input.strideCycles * Math.PI * 2;
+        const s = Math.sin(phase);
+        const c = Math.cos(phase);
         const sway = s * moving;
         const breath = (1 - moving) * Math.sin(t * 2.1) * 0.022;
         const slope = clamp(input.groundSlope, -0.35, 0.35) * moving;
@@ -717,6 +745,20 @@ export class HeroCharacter {
         rHipZ = 0.045 + 0.14 * sideStep + 0.07 * pivot + s * lateralStep;
         lKneeX = stepPlant + Math.pow(Math.max(0, -c), 1.25) * lift;
         rKneeX = stepPlant + Math.pow(Math.max(0, c), 1.25) * lift;
+
+        const walking = moving * (1 - smoothstep(speed, 2, 4.2)) * Math.max(0, forward) * (1 - sideStep);
+        if (walking > 0) {
+          const stride = .99 + .38 * speed;
+          walkingFoot(input.strideCycles + .25, stride, this.leftFoot);
+          walkingFoot(input.strideCycles + .75, stride, this.rightFoot);
+          lHipX = lerp(lHipX, this.leftFoot.hip + offset, walking);
+          rHipX = lerp(rHipX, this.rightFoot.hip + offset, walking);
+          lKneeX = lerp(lKneeX, this.leftFoot.knee, walking);
+          rKneeX = lerp(rKneeX, this.rightFoot.knee, walking);
+          lAnkle = this.leftFoot.ankle * walking;
+          rAnkle = this.rightFoot.ankle * walking;
+          weightShift = -.026 * walking * Math.cos(phase);
+        }
 
         const armSwing = s * forward * lerp(0.32, 0.76, running);
         lShX = -armSwing - 0.08 * backward;
@@ -962,39 +1004,43 @@ export class HeroCharacter {
       case 'vuelo_desplazamiento': {
         // The same pose drives hover and travel, so crossing the HUD threshold
         // does not restart the motion or pitch the hero during vertical-only flight.
-        const travel = smoothstep(input.horizontalSpeed, 1.5, 36);
+        const travel = smoothstep(input.horizontalSpeed, 2, 29);
         const cruise = smoothstep(input.horizontalSpeed, 34, 155);
         const thrust = input.flightBoost * smoothstep(input.horizontalSpeed, 8, 42);
         const climb = clamp(input.verticalSpeed / 23, -1, 1);
         const rise = Math.max(0, climb);
         const descent = Math.max(0, -climb);
-        const turn = clamp(input.turnRate * 0.20 + input.localLateral * 0.44, -0.72, 0.72);
+        const turn = input.flightBank;
         const bob = Math.sin(t * 2.5) * (1 - travel) * (1 - Math.abs(climb));
         const forward = Math.max(-0.28, input.localForward);
-        const reach = smoothstep(thrust, 0.12, 0.84) * Math.max(0, forward);
+        const drive = Math.max(0, input.accelForward) * travel;
+        const reach = Math.max(.32 * travel + .22 * drive, smoothstep(thrust, .08, .67)) * Math.max(0, forward);
         const reachArc = Math.sin(reach * Math.PI);
 
-        targetBodyPitch = clamp(0.04 + (0.72 * travel + 0.53 * cruise + 0.14 * thrust) * forward
-          - climb * lerp(0.22, 0.51, travel) + input.accelForward * travel * 0.11, -0.45, 1.65);
-        targetBodyBank = -turn * lerp(0.63, 1, travel);
+        targetBodyPitch = clamp(0.06 + (1.13 * travel + .29 * cruise + .09 * thrust) * forward
+          - climb * lerp(.22, .57, travel) + drive * .19, -.45, 1.61);
+        targetBodyBank = -turn;
         targetBodyY = 1.015 + 0.035 * bob + 0.035 * rise;
         spineX = -0.045 - 0.10 * cruise + 0.023 * bob + 0.10 * descent;
         spineZ = turn * 0.16;
         chestX = -0.055 * travel - 0.08 * thrust;
         chestY = turn * 0.18 + reach * 0.13;
-        headX = -targetBodyPitch * 0.75 + 0.09 * descent;
+        headX = -targetBodyPitch * .65 + .09 * descent;
+        headY = turn * .29;
 
-        lHipX = lerp(-0.24, 0.15, travel) + 0.05 * bob - 0.21 * descent + 0.13 * rise;
-        rHipX = lerp(0.07, 0.26, travel) - 0.04 * bob - 0.29 * descent + 0.05 * rise;
-        lKneeX = lerp(0.46, 0.15, travel) + 0.35 * descent - 0.08 * rise;
-        rKneeX = lerp(0.21, 0.09, travel) + 0.24 * descent;
+        lHipX = lerp(-.39, -.12, travel) + .05 * bob - .21 * descent + .13 * rise - .21 * drive;
+        rHipX = lerp(.09, .13, travel) - .04 * bob - .29 * descent + .05 * rise;
+        lKneeX = lerp(.63, .26, travel) + .35 * descent - .08 * rise + .42 * drive + .28 * Math.max(0, turn);
+        rKneeX = lerp(.26, .10, travel) + .24 * descent + .34 * Math.max(0, -turn);
+        lAnkle = .38 * travel;
+        rAnkle = .46 * travel;
         lHipZ -= Math.abs(turn) * 0.10;
         rHipZ += Math.abs(turn) * 0.10;
 
         lShX = 0.04 + 0.38 * travel + 0.13 * cruise - 0.30 * descent;
-        rShX = lerp(0.04 + 0.38 * travel + 0.13 * cruise - 0.34 * descent, -2.27, reach);
-        lShZ = -0.26 + 0.12 * travel - 0.20 * descent - 0.04 * bob - 0.16 * turn;
-        rShZ = 0.26 - 0.12 * travel + 0.22 * descent + 0.04 * bob - 0.16 * turn + 0.31 * reachArc;
+        rShX = lerp(.04 + .38 * travel + .13 * cruise - .34 * descent, -2.84, reach);
+        lShZ = -.26 + .12 * travel - .20 * descent - .04 * bob - .70 * Math.max(0, turn);
+        rShZ = .26 - .12 * travel + .22 * descent + .04 * bob + .70 * Math.max(0, -turn) + .31 * reachArc;
         lElX = -0.32 + 0.13 * cruise - 0.20 * descent;
         rElX = lerp(-0.32 + 0.13 * cruise - 0.19 * descent, -0.18, reach);
 
@@ -1016,7 +1062,8 @@ export class HeroCharacter {
       }
 
       case 'frenado': {
-        const brake = smoothstep(input.speedActual, 2.5, 14) * (0.74 + Math.max(0, -input.accelForward) * 0.26);
+        const brake = Math.max(input.brakeCompression, smoothstep(input.speedActual, 2.5, 14))
+          * (.74 + Math.max(0, -input.accelForward) * .26);
         targetBodyPitch = 0.04 - 0.65 * brake;
         targetBodyBank = clamp(-input.turnRate * 0.19 - input.localLateral * 0.22, -0.39, 0.39);
         targetBodyY = 1.015 - 0.07 * brake;
@@ -1045,10 +1092,12 @@ export class HeroCharacter {
         targetBodyBank = clamp(-input.turnRate * 0.07, -0.13, 0.13) * compression;
         spineX = 0.37 * compression;
         headX = -0.30 * compression;
-        lHipX = -0.62 * compression - 0.30 * stride;
-        rHipX = -0.56 * compression + 0.21 * stride;
-        lKneeX = 0.06 + 1.12 * compression;
-        rKneeX = 0.06 + 1.03 * compression + 0.14 * stride;
+        lHipX = -.94 * compression - .23 * stride;
+        rHipX = -.52 * compression + .21 * stride;
+        lKneeX = .06 + 1.60 * compression;
+        rKneeX = .06 + 1.35 * compression + .14 * stride;
+        lAnkle = -(lHipX + lKneeX);
+        rAnkle = -(rHipX + rKneeX);
         lShX = -0.61 * compression;
         rShX = -0.50 * compression;
         lShZ = -0.10 - 0.22 * compression;
@@ -1162,7 +1211,9 @@ export class HeroCharacter {
     this.smoothBodyY = lerp(this.smoothBodyY, targetBodyY, 1 - Math.exp(-(contactingGround ? 24 : 15) * safeDt));
 
     this.bodyPivot.position.y = this.smoothBodyY;
-    this.bodyPivot.rotation.set(this.smoothPitch, 0, this.smoothBank);
+    this.bodyPivot.position.x = lerp(this.bodyPivot.position.x, weightShift, lerpRate);
+    // Bank about the direction of travel after pitching the body into a prone position.
+    this.bodyPivot.rotation.set(this.smoothPitch, 0, this.smoothBank, input.isFlying ? 'ZXY' : 'XYZ');
 
     easeRot(j.spine, spineX, 0, spineZ, torsoRate);
     easeRot(j.chest, chestX, chestY, 0, torsoRate);
@@ -1175,9 +1226,18 @@ export class HeroCharacter {
     easeRot(j.leftKnee, lKneeX, 0, 0);
     easeRot(j.rightHip, rHipX, 0, rHipZ);
     easeRot(j.rightKnee, rKneeX, 0, 0);
+    easeRot(j.leftBoot, lAnkle, 0, 0);
+    easeRot(j.rightBoot, rAnkle, 0, 0);
     const hasContact = useFootContact && (input.state !== 'aterrizaje_impacto' || Math.abs(this.smoothPitch) < 0.72);
     this.groundContact = hasContact ? contactWeight : 0;
     if (this.h01Presentation?.model.visible) {
+      const flightReach = input.isFlying ? smoothstep(input.horizontalSpeed, 7, 47) : 0;
+      const brace = input.isHoldingProp || input.opticActive;
+      const leftCurl = brace ? 0 : striking ? .94 : .14 + .37 * flightReach;
+      const rightCurl = brace ? 0 : striking ? .94 : .14 + .81 * flightReach;
+      this.handClosure.x = lerp(this.handClosure.x, leftCurl, armRate);
+      this.handClosure.y = lerp(this.handClosure.y, rightCurl, armRate);
+      this.h01Presentation.setClosedHands(this.handClosure.x, this.handClosure.y);
       this.h01Presentation.pose(this.root, this.groundContact);
     } else if ((contactingGround || locomotion || dodging || striking) && this.groundContact > 0) {
       const contact = 1 - smoothstep(Math.abs(this.smoothPitch), 0.32, 0.75);

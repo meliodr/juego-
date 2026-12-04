@@ -8,6 +8,7 @@ import { PLANET_RADIUS, PLANET_REGIONS, RegionDef, clamp, getUpAt } from './plan
 export interface RegionRuntime {
   def: RegionDef;
   group: THREE.Group;
+  skyline: THREE.Group;
   staticColliders: OBBCollider[];
   loaded: boolean;
 }
@@ -37,9 +38,14 @@ export class RegionManager {
       grp.name = `Region_${def.id}`;
       grp.visible = false;
       this.root.add(grp);
+      const skyline = new THREE.Group();
+      skyline.name = `Edificios de ${def.name}`;
+      skyline.visible = false;
+      this.root.add(skyline);
       this.regions.set(def.id, {
         def,
         group: grp,
+        skyline,
         staticColliders: [],
         loaded: false,
       });
@@ -59,6 +65,17 @@ export class RegionManager {
     if (reg.loaded) {
       this.collision.addOBB(box);
     }
+  }
+
+  public removeStaticCollider(regionId: RegionId, box: OBBCollider): void {
+    const reg = this.getRegion(regionId);
+    const index = reg.staticColliders.indexOf(box);
+    if (index >= 0) reg.staticColliders.splice(index, 1);
+    if (reg.loaded) this.collision.removeBoxById(box.id);
+  }
+
+  public syncStaticCollider(regionId: RegionId, box: OBBCollider): void {
+    if (this.isRegionLoaded(regionId)) this.collision.updateOBB(box);
   }
 
   public isRegionLoaded(id: RegionId): boolean {
@@ -89,6 +106,8 @@ export class RegionManager {
 
     const loadMargin = GAMEPLAY_CONFIG.planet.streamLoadMarginRad;
     const unloadMargin = GAMEPLAY_CONFIG.planet.streamUnloadMarginRad;
+    const horizon = Math.acos(PLANET_RADIUS / Math.max(PLANET_RADIUS, playerPos.length()));
+    const skylineReach = horizon + Math.acos(PLANET_RADIUS / (PLANET_RADIUS + 230));
     this.predictedRegionIds.clear();
 
     for (const reg of this.regions.values()) {
@@ -98,6 +117,9 @@ export class RegionManager {
 
       const loadThresh = reg.def.angularRadius + loadMargin;
       const unloadThresh = reg.def.angularRadius + unloadMargin;
+      if (reg.skyline.children.length) {
+        reg.skyline.visible = angCur < reg.def.angularRadius + Math.max(unloadMargin, skylineReach);
+      }
 
       if (angPred <= loadThresh) {
         this.predictedRegionIds.add(reg.def.id);

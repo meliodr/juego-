@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 
-const url = process.argv[2] ?? 'http://127.0.0.1:4190/';
+const url = process.argv[2] ?? 'http://127.0.0.1:4256/';
 const publicBuild = process.argv.includes('--public');
 const saveKey = 'impact_beyond_sandbox_save_v3';
 const out = 'output/qa-release';
@@ -33,14 +33,20 @@ const waitForPlaying = () => page.waitForFunction(() => window.__IMPACT_DEMO__.g
 
 try {
   await open();
-  assert.match(await page.title(), /0\.1\.0/);
+  assert.match(await page.title(), /0\.1\.5/);
   await page.locator('#btn-play').click();
   await waitForPlaying();
   assert.equal((await getState()).isFlying, false);
   if (!publicBuild) await page.waitForFunction(() => window.__IMPACT_DEMO__.getHeroRigForQa().visible);
   assert.equal(await page.evaluate(() => window.__IMPACT_DEMO__.getHeroRigForQa().visible), !publicBuild);
   await page.keyboard.press('KeyM');
-  assert.equal(await page.locator('#map-destination-list .map-travel').count(), 12);
+  const destinations = await page.locator('#map-destination-list .map-travel')
+    .evaluateAll(buttons => buttons.map(button => button.dataset.travel).sort());
+  assert.deepEqual(destinations, [
+    'central', 'forja_sur', 'cumbre_alta', 'puerto_delta', 'vertice_norte', 'bazar_alba',
+    'estacion_meridiana', 'zona_pruebas', 'paso_polar_norte', 'paso_polar_sur',
+    'archipielago_este', 'canon_oeste', 'costa_ambar', 'altos_de_lumbre', 'villa_olivar', 'nova_austral',
+  ].sort());
   await page.locator('#btn-map-landmarks').click();
   assert.equal(await page.locator('#map-landmark-list .map-travel').count(), 9);
   await page.locator('#btn-map-activities').click();
@@ -51,7 +57,7 @@ try {
   await page.getByRole('button', { name: 'Viajar a Forja Sur', exact: true }).click();
   await waitForPlaying();
   assert.ok((await getState()).isFlying);
-  report.checks.atlas = '12 regiones, nueve lugares, actividades y viaje desde la partida normal';
+  report.checks.atlas = { destinations, landmarks: 9, travel: 'Forja Sur' };
 
   await page.keyboard.press('Escape');
   await page.locator('#btn-save').click();

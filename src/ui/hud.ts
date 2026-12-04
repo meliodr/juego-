@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  CityId,
   GameSettings,
   HeroId,
   HeroMotionState,
@@ -13,12 +14,18 @@ import { KEYBIND_LABELS, KeybindAction, KeybindManager } from '../config/keybind
 import { CITIES, PLANET_RADIUS, PLANET_REGIONS, dirToLatLon, getPlanetElevation, getRegionDef, latLonToDir, placeOnSphere } from '../world/planet';
 import { getCityDistrict } from '../world/cityDistricts';
 import type { WorldSite } from '../world/worldLife';
+import type { UrbanExpansionReport } from '../world/urbanExpansion';
+import type { ColossusKind } from '../gameplay/colossus';
 import { CITY_MAP_TYPES, drawFullWorldMap, drawMinimap, mapCanvasClickToLatLon } from './mapOverlay';
 
 export interface UiActions {
   onPlay: () => void;
   onStartInFlight: () => void;
+  onVisitRidge: () => void;
+  onExplore: (route: 'interiores' | 'inmersion') => void;
   onEnterTestArena: () => void;
+  onEnterColossus: (kind: ColossusKind, city?: CityId) => void;
+  onVisitCutTower: () => void;
   onVisitWorkshop: (area: 'yard' | 'district') => void;
   onResume: () => void;
   onSelectHero: (id: HeroId) => void;
@@ -87,6 +94,7 @@ export class GameUI {
   private elFps!: HTMLElement;
   private elClockPill!: HTMLElement;
   private elInputMode!: HTMLElement;
+  private elMapCaption!: HTMLElement;
   private elTopControlsHint!: HTMLElement;
   private elDiagPanel!: HTMLElement;
   private elCombatBar!: HTMLElement;
@@ -100,6 +108,7 @@ export class GameUI {
   private elTeleNumbers!: HTMLElement;
   private elSpeedVal!: HTMLElement;
   private elAltVal!: HTMLElement;
+  private elAltUnit!: HTMLElement;
   private elSpeedBarsWrap!: HTMLElement;
   private elSpeedBars: HTMLElement[] = [];
   private elSpeedCaption!: HTMLElement;
@@ -118,6 +127,7 @@ export class GameUI {
 
   private modalHost: HTMLDivElement;
   private fullMapCanvas: HTMLCanvasElement | null = null;
+  private readonly cityLandmarks = new Map<RegionId, { name: string; point: THREE.Vector3 }>();
 
   constructor(
     root: HTMLElement,
@@ -126,8 +136,16 @@ export class GameUI {
     keybinds: KeybindManager,
     actions: UiActions,
     private readonly freeRoam = false,
-    private readonly landmarks: readonly WorldSite[] = []
+    private readonly landmarks: readonly WorldSite[] = [],
+    neighborhoods: readonly UrbanExpansionReport[] = [],
+    private readonly encounters: readonly {kind: ColossusKind; city: CityId}[] = [],
   ) {
+    for (const area of neighborhoods) {
+      const landmark = area.buildings.find(building => building.name);
+      if (landmark?.name) {
+        this.cityLandmarks.set(area.regionId, { name: landmark.name, point: new THREE.Vector3(...landmark.roof.position) });
+      }
+    }
     this.root = root;
     this.fxCanvas = fxCanvas;
     this.fxCtx = fxCanvas.getContext('2d')!;
@@ -201,6 +219,7 @@ export class GameUI {
           <span id="hud-enemy-dist">15 m</span>
         </div>
         <div class="enemy-hp-track"><div class="enemy-hp-fill" id="hud-enemy-fill" style="width:100%"></div></div>
+        <div class="colossus-arms"></div>
       </div>
 
       <div class="aim-reticle" id="hud-aim-reticle" style="display:none"></div>
@@ -214,7 +233,7 @@ export class GameUI {
       <div id="hud-laser" class="laser-status">[L] Fijar · [Tab] Cambiar · [Y] Rayo óptico</div>
       <div class="hud-minimap-wrap">
         <canvas id="minimap-canvas" width="230" height="230"></canvas>
-        <div class="minimap-caption">[M] Mapa · Rojo: enemigo · Azul: civil</div>
+        <div class="minimap-caption"></div>
       </div>
 
       <div class="hud-context-area">
@@ -240,16 +259,12 @@ export class GameUI {
           </div>
           <div class="tele-metric" style="text-align:right">
             <span class="tele-val" id="hud-alt">0</span>
-            <span class="tele-unit">m altura</span>
+            <span class="tele-unit" id="hud-alt-unit">m altura</span>
           </div>
         </div>
         <div id="hud-speed-bars-wrap">
           <div class="speed-bars" id="hud-speed-bars">
-            <div class="speed-bar"></div>
-            <div class="speed-bar"></div>
-            <div class="speed-bar"></div>
-            <div class="speed-bar"></div>
-            <div class="speed-bar"></div>
+            ${GAMEPLAY_CONFIG.flight.levels.map(() => '<div class="speed-bar"></div>').join('')}
           </div>
           <div class="speed-level-caption">
             <span id="hud-speed-caption">Nivel 1 · Combate</span>
@@ -272,6 +287,7 @@ export class GameUI {
     this.elArenaStrip = wrap.querySelector('#hud-arena-strip')!;
     this.elFps = wrap.querySelector('#hud-fps')!;
     this.elClockPill = wrap.querySelector('#hud-clock')!;
+    this.elMapCaption = wrap.querySelector('.minimap-caption')!;
     this.elInputMode = wrap.querySelector('#hud-input-mode')!;
     this.elTopControlsHint = wrap.querySelector('#hud-top-controls')!;
     this.elDiagPanel = wrap.querySelector('#hud-diag-panel')!;
@@ -286,6 +302,7 @@ export class GameUI {
     this.elTeleNumbers = wrap.querySelector('#hud-tele-numbers')!;
     this.elSpeedVal = wrap.querySelector('#hud-speed')!;
     this.elAltVal = wrap.querySelector('#hud-alt')!;
+    this.elAltUnit = wrap.querySelector('#hud-alt-unit')!;
     this.elSpeedBarsWrap = wrap.querySelector('#hud-speed-bars-wrap')!;
     this.elSpeedBars = Array.from(wrap.querySelectorAll('#hud-speed-bars .speed-bar'));
     this.elSpeedCaption = wrap.querySelector('#hud-speed-caption')!;
@@ -337,12 +354,12 @@ export class GameUI {
       : `Confianza: ${Math.round(snap.trust.score)}%`;
 
     this.elArenaStrip.style.display = snap.inTestArena ? 'block' : 'none';
-    this.elClockPill.textContent = this.freeRoam
-      ? snap.worldClockText
-      : `${snap.worldClockText} · ${snap.dayPhaseLabel} (${snap.latDeg.toFixed(1)}°, ${snap.lonDeg.toFixed(1)}°)`;
+    this.hudWrap.classList.toggle('diagnostics-open', Boolean(snap.diagnostics));
+    this.elClockPill.textContent = snap.worldClockText;
     this.elFps.textContent = `${Math.round(snap.fps)} FPS`;
     this.elInputMode.textContent = snap.gamepadConnected ? 'Mando activo' : 'Teclado/Ratón';
     const mapKey = this.keybinds.formatCode(this.keybinds.bindings.toggleMap);
+    this.elMapCaption.textContent = snap.gamepadConnected ? 'Atlas' : `[${mapKey}] Atlas`;
     this.elTopControlsHint.textContent = this.freeRoam
       ? `[${mapKey}] Atlas · [Esc] Pausa`
       : `[${mapKey}] Mapa · [F3] Diag · [${this.keybinds.formatCode(this.keybinds.bindings.restoreZone)}] Restaurar · [Esc] Pausa`;
@@ -370,6 +387,7 @@ export class GameUI {
     const acceptKey = this.keybinds.formatCode(this.keybinds.bindings.acceptActivity);
     const abandonKey = this.keybinds.formatCode(this.keybinds.bindings.abandonActivity);
 
+    this.elObjBox.classList.toggle('nearby', Boolean(snap.nearbyActivity && !snap.activeActivity));
     if (snap.activeActivity) {
       this.elObjBox.style.display = 'block';
       const prog = snap.activeActivity.progressText ? ` · ${snap.activeActivity.progressText}` : '';
@@ -379,17 +397,29 @@ export class GameUI {
       this.elObjHint.textContent = `${snap.activeActivity.hint} · [${abandonKey}] Abandonar`;
     } else if (snap.nearbyActivity) {
       this.elObjBox.style.display = 'block';
-      this.elObjKicker.textContent = 'Actividad cercana disponible';
+      this.elObjKicker.textContent = 'Actividad cercana';
       this.elObjTitle.textContent = snap.nearbyActivity.title;
       this.elObjDesc.textContent = snap.nearbyActivity.description;
       this.elObjHint.textContent = snap.gamepadConnected
-        ? 'Pulsa L2 + Triángulo para aceptar o sigue explorando.'
-        : `Pulsa [${acceptKey}] para aceptar o sigue explorando.`;
+        ? 'L2 + Triángulo · Aceptar'
+        : `[${acceptKey}] Aceptar`;
     } else {
       this.elObjBox.style.display = 'none';
     }
 
-    if (snap.nearestEnemyHud) {
+    const giant = snap.colossusHud;
+    this.elCombatBar.classList.toggle('has-colossus', !!giant);
+    this.elToast.classList.toggle('encounter-toast', !!giant);
+    if (giant) {
+      this.elCombatBar.style.display = 'block';
+      const pct = Math.round(giant.health * 100);
+      this.elEnemyName.textContent = giant.name;
+      this.elEnemyDist.textContent = pct + '%';
+      this.elEnemyFill.style.width = pct + '%';
+      const arms = this.elCombatBar.querySelector('.colossus-arms')!;
+      arms.textContent = ['Izq. ' + (giant.left ? 'intacto' : 'cortado'),
+        'Der. ' + (giant.right ? 'intacto' : 'cortado'), giant.cue].filter(Boolean).join(' · ');
+    } else if (snap.nearestEnemyHud) {
       this.elCombatBar.style.display = 'block';
       const comboSuffix = snap.comboCount > 1 ? ` · Combo x${snap.comboCount}` : '';
       this.elEnemyName.textContent = `${snap.nearestEnemyHud.name} (${snap.nearestEnemyHud.stateLabel})${comboSuffix}`;
@@ -400,7 +430,7 @@ export class GameUI {
       this.elCombatBar.style.display = 'none';
     }
 
-    this.elAimReticle.style.display = snap.isAiming || snap.laserActive ? 'block' : 'none';
+    this.elAimReticle.style.display = snap.isAiming || snap.laserActive || giant ? 'block' : 'none';
 
     const showSpeedTelemetry = snap.isFlying || snap.altitudeM > 1.5 || snap.speedActualMps > 9.5;
     this.elState.textContent = snap.isShielding
@@ -417,7 +447,9 @@ export class GameUI {
 
     if (showSpeedTelemetry) {
       this.elSpeedVal.textContent = `${Math.round(snap.speedDisplayMps)}`;
-      this.elAltVal.textContent = `${Math.round(snap.altitudeM)}`;
+      const submerged = snap.waterDepthM > .5;
+      this.elAltVal.textContent = `${Math.round(submerged ? snap.waterDepthM : snap.altitudeM)}`;
+      this.elAltUnit.textContent = submerged ? 'm profundidad' : 'm altura';
     }
 
     if (snap.isFlying) {
@@ -464,7 +496,16 @@ export class GameUI {
     } else if (lock) lock.style.display='none';
     const laser = this.root.querySelector('#hud-laser') as HTMLElement;
     if (laser) {
-      laser.textContent = snap.laserOverheated ? 'RAYO RECUPERÁNDOSE' : snap.laserHeat>0.02 ? `RAYO ${Math.round(snap.laserHeat*100)}% saturación · [Y] Disparar` : '[L] Fijar · [Tab] Cambiar · [Y] Rayo óptico · [K] Golpe fuerte';
+      const showCombat = giant || snap.cuttingProgress !== null || snap.laserActive || snap.laserHeat > .02 || snap.isAiming || snap.lockedTargetId || snap.nearestEnemyHud;
+      laser.style.display = showCombat ? 'block' : 'none';
+      const laserKey = this.keybinds.formatCode(this.keybinds.bindings.laser);
+      const lockKey = this.keybinds.formatCode(this.keybinds.bindings.lockTarget);
+      const cycleKey = this.keybinds.formatCode(this.keybinds.bindings.cycleTarget);
+      laser.textContent = snap.cuttingProgress !== null ? 'Corte ' + Math.round(snap.cuttingProgress * 100) + '% · Barre la fachada'
+        : snap.laserOverheated ? 'Rayo en recuperación' : snap.laserHeat > .02
+        ? `Rayo · ${Math.round(snap.laserHeat * 100)}% de saturación`
+        : snap.gamepadConnected ? 'Objetivo en alcance' : giant ? `[${lockKey}] Fijar · [${cycleKey}] Elegir brazo · [${laserKey}] Láser`
+        : `[${lockKey}] Fijar · [${laserKey}] Rayo óptico`;
       laser.style.color = snap.laserOverheated ? '#fb7185' : snap.laserActive ? '#fda4af' : '#d5e5ee';
     }
     if (snap.chargeKind) {
@@ -500,7 +541,7 @@ export class GameUI {
 
     if (elapsed - this.lastMinimapTime >= 0.032) {
       this.lastMinimapTime = elapsed;
-      drawMinimap(this.minimapCanvas, snap);
+      drawMinimap(this.minimapCanvas, snap, this.cityLandmarks.get(snap.currentCity)?.point);
     }
   }
 
@@ -549,7 +590,7 @@ export class GameUI {
 
   private addDestination(container: Element, options: {
     id: string; name: string; detail: string; color: string; point: THREE.Vector3;
-    title?: string; markerLabel?: string; travel?: () => void;
+    title?: string; markerLabel?: string; travel?: () => void; encounter?: {kind: ColossusKind; city: CityId};
   }): void {
     const button = document.createElement('button');
     button.type = 'button';
@@ -581,6 +622,17 @@ export class GameUI {
     travel.textContent = 'Viajar';
     travel.addEventListener('click', options.travel);
     row.append(button, travel);
+    const encounter = options.encounter;
+    if (encounter) {
+      const fight = document.createElement('button');
+      fight.type = 'button';
+      fight.className = 'btn map-encounter';
+      fight.dataset.encounterCity = encounter.city;
+      fight.textContent = encounter.kind === 'kaiju' ? 'Combatir kaiju' : 'Combatir robot';
+      fight.setAttribute('aria-label', fight.textContent + ' en ' + options.name);
+      fight.addEventListener('click', () => this.actions.onEnterColossus(encounter.kind, encounter.city));
+      row.appendChild(fight);
+    }
     container.appendChild(row);
   }
 
@@ -591,7 +643,7 @@ export class GameUI {
 
     const backdrop = document.createElement('div');
     backdrop.className = 'menu-backdrop interactive';
-    if (this.freeRoam && snap.screen === 'menu' && this.subView === 'main') {
+    if (snap.screen === 'menu' && this.subView === 'main') {
       backdrop.classList.add('flight-opening');
     }
 
@@ -676,21 +728,25 @@ export class GameUI {
       for (const region of PLANET_REGIONS) {
         const city = CITIES.find(city => city.id === region.cityId)!;
         const district = getCityDistrict(region.id);
+        const landmark = this.cityLandmarks.get(region.id);
+        const placeName = landmark?.name ?? district?.name;
         const detail = region.isCity
-          ? CITY_MAP_TYPES[city.id] + (district ? ' · ' + district.name : '')
+          ? CITY_MAP_TYPES[city.id] + (placeName ? ' · ' + placeName : '')
           : region.id.startsWith('paso_polar') ? 'Región polar' : 'Paraje';
         const [x, z] = district?.focus ?? [0, 0];
         const point = new THREE.Vector3();
-        placeOnSphere(region.frame, x, 2, z, point);
+        if (landmark) point.copy(landmark.point);
+        else placeOnSphere(region.frame, x, 2, z, point);
         this.addDestination(destinationList, {
           id: region.id,
           name: region.name,
           detail,
           color: city.color,
           point,
-          markerLabel: district ? region.name + ' · ' + district.name : region.name,
+          markerLabel: placeName ? region.name + ' · ' + placeName : region.name,
           title: region.isCity ? city.subtitle : undefined,
           travel: () => this.actions.onTravelToCity(region.id),
+          encounter: this.encounters.find(site => site.city === region.id),
         });
       }
 
@@ -739,20 +795,27 @@ export class GameUI {
         <div class="brand-subtitle">${
           isPaused
             ? `Pausa — Estás en ${snap.currentCityName}`
-            : 'Versión 0.1.0'
+            : 'Versión 0.1.5'
         }</div>
         <div class="menu-buttons">
           <button class="btn btn-primary" id="btn-play">
             <span>${isPaused ? 'Reanudar partida' : this.freeRoam ? 'Sobrevolar Central' : 'Iniciar partida'}</span>
             <span>${isPaused ? '[Esc]' : '→'}</span>
           </button>
+          <div class="encounter-buttons">
+            <button class="btn" id="btn-kaiju-central">Kaiju de Central</button>
+            <button class="btn" id="btn-robot-austral">Robot de Nova Austral</button>
+          </div>
+          <button class="btn" id="btn-cut-tower"><span>Cortar la Torre del Estuario</span><span>Láser</span></button>
           ${!isPaused && !this.freeRoam ? '<button class="btn" id="btn-start-flight"><span>Sobrevolar Central</span></button>' : ''}
+          ${!isPaused ? '<button class="btn" id="btn-ridge"><span>Perforar la Sierra del Viento</span></button>' : ''}
+          ${!isPaused ? '<button class="btn" id="btn-interiores"><span>Entrar al Mirador de Cobalto</span></button><button class="btn" id="btn-buceo"><span>Bucear en Puerto Delta</span></button>' : ''}
+          <button class="btn" id="btn-open-map"><span>${isPaused ? 'Mapa planetario y marcadores' : 'Explorar las ciudades'}</span></button>
           <button class="btn" id="btn-test-arena">
             <span>Ir a Zona de Pruebas</span>
             <span style="color:#c4b5fd">Masas, muros y enemigos</span>
           </button>
           ${isPaused ? '' : '<button class="btn" id="btn-workshop-yard"><span>Patio de Carga</span></button><button class="btn" id="btn-workshop-district"><span>Manzana de Talleres</span></button>'}
-          ${isPaused ? '<button class="btn" id="btn-open-map"><span>Mapa planetario y marcadores</span><span class="kbd">M</span></button>' : ''}
           ${isPaused && snap.activeActivity ? '<button class="btn" id="btn-abandon-act"><span>Abandonar actividad actual</span><span class="kbd">N</span></button>' : ''}
           ${isPaused ? '<button class="btn" id="btn-save"><span>Guardar partida</span><span>Posición y daños</span></button>' : ''}
           ${snap.hasSaveData ? '<button class="btn" id="btn-load"><span>Cargar última partida guardada</span><span>Continuar</span></button>' : ''}
@@ -771,6 +834,12 @@ export class GameUI {
         isPaused ? this.actions.onResume() : this.actions.onPlay()
       );
       card.querySelector('#btn-start-flight')?.addEventListener('click', () => this.actions.onStartInFlight());
+      card.querySelector('#btn-kaiju-central')!.addEventListener('click', () => this.actions.onEnterColossus('kaiju'));
+      card.querySelector('#btn-robot-austral')!.addEventListener('click', () => this.actions.onEnterColossus('siege_mech'));
+      card.querySelector('#btn-cut-tower')!.addEventListener('click', () => this.actions.onVisitCutTower());
+      card.querySelector('#btn-ridge')?.addEventListener('click', () => this.actions.onVisitRidge());
+      card.querySelector('#btn-interiores')?.addEventListener('click', () => this.actions.onExplore('interiores'));
+      card.querySelector('#btn-buceo')?.addEventListener('click', () => this.actions.onExplore('inmersion'));
       card.querySelector('#btn-test-arena')!.addEventListener('click', () => this.actions.onEnterTestArena());
       card.querySelector('#btn-workshop-yard')?.addEventListener('click', () => this.actions.onVisitWorkshop('yard'));
       card.querySelector('#btn-workshop-district')?.addEventListener('click', () => this.actions.onVisitWorkshop('district'));
@@ -907,7 +976,7 @@ export class GameUI {
           <input type="checkbox" id="opt-shake" ${s.reduceCameraShake ? 'checked' : ''} />
         </div>
         <div class="option-row">
-          <span>Efectos de velocidad (líneas y FOV)</span>
+          <span>Efectos de velocidad y lente de vuelo</span>
           <input type="checkbox" id="opt-speedfx" ${s.speedEffects ? 'checked' : ''} />
         </div>
         <div class="option-row">

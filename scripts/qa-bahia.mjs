@@ -14,11 +14,50 @@ await page.waitForFunction(()=>window.__IMPACT_DEMO__?.getBahiaPilot().status===
 await page.evaluate(()=>window.__IMPACT_DEMO__.toggleMap(true));
 await test('Actual GLB loads, 18 meshes and 16 compound colliders, meter scale',async()=>{const d=await page.evaluate(()=>window.__IMPACT_DEMO__.getBahiaPilot());assert.equal(d.meshes,18);assert.equal(d.triangles,69444);assert.equal(d.loadedColliders,16);assert.deepEqual(d.scale,[1,1,1]);assert(requests.some(r=>r.status===200));return d;});
 await test('Walk pavement to deck, through pergola and back without a gap or blocking',async()=>{
- const d=await page.evaluate(()=>{const q=window.__IMPACT_DEMO__;q.visitBahiaPilot(.8,.03,6);q.toggleMap(true);q.stepDeterministicForQa(5);q.pressActionForQa('walkSlow',true);q.pressActionForQa('moveForward',true);const path=[];for(let i=0;i<137;i++){q.stepDeterministicForQa(1);path.push(q.getBahiaPilot().playerLocal);}q.pressActionForQa('moveForward',false);q.pressActionForQa('moveBack',true);for(let i=0;i<140;i++){q.stepDeterministicForQa(1);path.push(q.getBahiaPilot().playerLocal);}q.pressActionForQa('moveBack',false);q.pressActionForQa('walkSlow',false);return {path,state:q.getState()};});
+ const d = await page.evaluate(() => {
+   const q = window.__IMPACT_DEMO__;
+   q.visitBahiaPilot(.8, .03, 6);
+   q.toggleMap(true);
+   q.stepDeterministicForQa(5);
+   q.pressActionForQa('walkSlow', true);
+   const path = [];
+   function walkTo(action, reached) {
+     q.pressActionForQa(action, true);
+     for (let tick = 0; tick < 600; tick++) {
+       q.stepDeterministicForQa(1);
+       const local = q.getBahiaPilot().playerLocal;
+       path.push(local);
+       if (reached(local[2])) break;
+     }
+     q.pressActionForQa(action, false);
+   }
+   walkTo('moveForward', z => z < -2);
+   walkTo('moveBack', z => z > 5.8);
+   q.pressActionForQa('walkSlow', false);
+   return { path, state: q.getState() };
+ });
  const inside=d.path.filter(p=>Math.abs(p[2])<2.8);assert(inside.length>50);let worst=0,jump=0;for(const p of inside){const expected=.003+.05*Math.min(2,3-Math.abs(p[2]));worst=Math.max(worst,Math.abs(p[1]-expected));}for(let i=1;i<d.path.length;i++)jump=Math.max(jump,Math.abs(d.path[i][1]-d.path[i-1][1]));assert(Math.min(...d.path.map(p=>p[2]))< -1.8);assert(d.path.at(-1)[2]>5);assert(worst<.055,`Deck height mismatch ${worst}`);assert(jump<.06,`Seam jump ${jump}`);return {start:d.path[0],end:d.path.at(-1),minimumZ:Math.min(...d.path.map(p=>p[2])),worstHeightError:worst,maxVerticalStep:jump};
 });
 await test('Walk both lengthwise edges across the 16m deck',async()=>{
- const d=await page.evaluate(()=>{const q=window.__IMPACT_DEMO__;q.visitBahiaPilot(-9,.03,1.1);q.toggleMap(true);q.stepDeterministicForQa(4);q.pressActionForQa('walkSlow',true);q.pressActionForQa('moveRight',true);const path=[];for(let i=0;i<305;i++){q.stepDeterministicForQa(1);path.push(q.getBahiaPilot().playerLocal);}q.pressActionForQa('moveRight',false);q.pressActionForQa('walkSlow',false);return path;});assert(d.at(-1)[0]>8);assert(d.every(p=>p[1]>-.06&&p[1]<.2));return {start:d[0],end:d.at(-1),maxY:Math.max(...d.map(p=>p[1]))};
+ const d = await page.evaluate(() => {
+   const q = window.__IMPACT_DEMO__;
+   q.visitBahiaPilot(-9, .03, 1.1);
+   q.toggleMap(true);
+   q.stepDeterministicForQa(4);
+   q.pressActionForQa('walkSlow', true);
+   q.pressActionForQa('moveRight', true);
+   const path = [];
+   for (let tick = 0; tick < 780; tick++) {
+     q.stepDeterministicForQa(1);
+     const local = q.getBahiaPilot().playerLocal;
+     path.push(local);
+     if (local[0] > 8.1) break;
+   }
+   q.pressActionForQa('moveRight', false);
+   q.pressActionForQa('walkSlow', false);
+   return path;
+ });
+ assert(d.at(-1)[0]>8);assert(d.every(p=>p[1]>-.06&&p[1]<.2));return {start:d[0],end:d.at(-1),maxY:Math.max(...d.map(p=>p[1]))};
 });
 await test('Columns and bench backs block; gap under pergola stays open',async()=>{
  const d=await page.evaluate(()=>{const q=window.__IMPACT_DEMO__;q.visitBahiaPilot();q.toggleMap(true);return {column:q.probeBahiaPilot([0,.105,1],[0,.105,3]),gap:q.probeBahiaPilot([.8,.105,1],[.8,.105,3]),bench:q.probeBahiaPilot([-3.4,.105,1.5],[-3.4,.105,-1]),roof:q.probeBahiaPilot([.8,1.3,1],[.8,6,1])};});assert(d.column.hit);assert(d.column.collider.includes('column'));assert(!d.gap.hit);assert(d.bench.hit);assert(d.bench.collider.includes('back'));assert(d.roof.hit);assert(d.roof.collider.includes('roof'));return d;

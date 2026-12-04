@@ -10,7 +10,7 @@ const results = [];
 page.on('pageerror', error => errors.push(error.message));
 
 try {
-  await page.goto('http://127.0.0.1:4177/');
+  await page.goto(process.argv[2] ?? 'http://127.0.0.1:4256/');
   await page.waitForFunction(() => window.__IMPACT_DEMO__);
   await page.evaluate(() => {
     window.__IMPACT_DEMO__.startSandbox();

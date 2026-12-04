@@ -3,8 +3,9 @@ import { CityId, CityInfo, RegionId, SurfaceType } from '../types';
 import { GAMEPLAY_CONFIG } from '../config/gameplayConfig';
 import { WORLD_SITE_SPECS } from './worldSiteSpecs';
 import { sampleMountainRise, sampleOceanDepression } from './planetRelief';
+import { terrainDamage } from './terrainDamage';
 
-export const PLANET_RADIUS = GAMEPLAY_CONFIG.planet.radiusM; // 1400 m
+export const PLANET_RADIUS = GAMEPLAY_CONFIG.planet.radiusM;
 export const SEA_LEVEL = 0.0;
 export const CITY_GROUND_Y = 6.0;
 export const PROMENADE_Y = 4.2;
@@ -248,6 +249,34 @@ export const CITIES: CityInfo[] = [
     color: '#fb923c',
   },
   {
+    id: 'costa_ambar',
+    name: 'Costa Ámbar',
+    subtitle: 'Ciudad de casas marineras a orillas de la laguna',
+    latDeg: -23, lonDeg: 74, baseElev: 6, radiusM: 215,
+    landmarkName: 'Faro de Ámbar', color: '#e7ac69',
+  },
+  {
+    id: 'altos_de_lumbre',
+    name: 'Altos de Lumbre',
+    subtitle: 'Ciudad de torres escalonadas en las tierras altas',
+    latDeg: 40, lonDeg: -70, baseElev: 28, radiusM: 220,
+    landmarkName: 'Torre de Lumbre', color: '#ed7958',
+  },
+  {
+    id: 'villa_olivar',
+    name: 'Villa Olivar',
+    subtitle: 'Villas y patios interiores junto al camino del Alba',
+    latDeg: 35, lonDeg: 145, baseElev: 10, radiusM: 215,
+    landmarkName: 'Casa del Olivar', color: '#a5c779',
+  },
+  {
+    id: 'nova_austral',
+    name: 'Nova Austral',
+    subtitle: 'Terminal industrial en una isla del océano austral',
+    latDeg: -39, lonDeg: -91, baseElev: 8, radiusM: 225,
+    landmarkName: 'Terminal Austral', color: '#8dd4dc',
+  },
+  {
     id: 'zona_pruebas',
     name: 'Zona de Pruebas',
     subtitle: 'Laboratorio de físicas, masas, muros y circuito repetible',
@@ -266,13 +295,13 @@ const EXTRA_REGION_SPECS: Array<{
   name: string;
   latDeg: number;
   lonDeg: number;
-  angularRadius: number;
+  radiusM: number;
   baseElev: number;
 }> = [
-  { id: 'paso_polar_norte', cityId: 'vertice_norte', name: 'Paso Polar Norte', latDeg: 90, lonDeg: 0, angularRadius: 0.22, baseElev: 10.0 },
-  { id: 'paso_polar_sur', cityId: 'estacion_meridiana', name: 'Paso Polar Sur', latDeg: -90, lonDeg: 0, angularRadius: 0.22, baseElev: 10.0 },
-  { id: 'archipielago_este', cityId: 'bazar_alba', name: 'Pueblo Mirador del Este', latDeg: 4, lonDeg: 68, angularRadius: 0.2, baseElev: 7.5 },
-  { id: 'canon_oeste', cityId: 'cumbre_alta', name: 'Aldea del Cañón', latDeg: 18, lonDeg: -102, angularRadius: 0.2, baseElev: 11.0 },
+  { id: 'paso_polar_norte', cityId: 'vertice_norte', name: 'Paso Polar Norte', latDeg: 90, lonDeg: 0, radiusM: 308, baseElev: 10.0 },
+  { id: 'paso_polar_sur', cityId: 'estacion_meridiana', name: 'Paso Polar Sur', latDeg: -90, lonDeg: 0, radiusM: 308, baseElev: 10.0 },
+  { id: 'archipielago_este', cityId: 'bazar_alba', name: 'Pueblo Mirador del Este', latDeg: 4, lonDeg: 68, radiusM: 280, baseElev: 7.5 },
+  { id: 'canon_oeste', cityId: 'cumbre_alta', name: 'Aldea del Cañón', latDeg: 18, lonDeg: -102, radiusM: 280, baseElev: 11.0 },
 ];
 
 export const PLANET_REGIONS: RegionDef[] = [
@@ -300,7 +329,7 @@ export const PLANET_REGIONS: RegionDef[] = [
       latDeg: r.latDeg,
       lonDeg: r.lonDeg,
       centerDir,
-      angularRadius: r.angularRadius,
+      angularRadius: r.radiusM / PLANET_RADIUS,
       baseElev: r.baseElev,
       isCity: false,
       frame: makeTangentFrame(centerDir, r.baseElev),
@@ -314,7 +343,8 @@ export const HIGHWAY_LINKS: Array<[RegionId, RegionId]> = [
   ['forja_sur', 'puerto_delta'],
   ['central', 'cumbre_alta'],
   ['cumbre_alta', 'canon_oeste'],
-  ['canon_oeste', 'bazar_alba'],
+  ['canon_oeste', 'villa_olivar'],
+  ['villa_olivar', 'bazar_alba'],
   ['central', 'zona_pruebas'],
   ['zona_pruebas', 'archipielago_este'],
   ['archipielago_este', 'bazar_alba'],
@@ -324,9 +354,16 @@ export const HIGHWAY_LINKS: Array<[RegionId, RegionId]> = [
   ['puerto_delta', 'paso_polar_sur'],
   ['paso_polar_sur', 'estacion_meridiana'],
   ['estacion_meridiana', 'bazar_alba'],
+  ['archipielago_este', 'costa_ambar'],
+  ['puerto_delta', 'costa_ambar'],
+  ['canon_oeste', 'altos_de_lumbre'],
+  ['vertice_norte', 'altos_de_lumbre'],
+  ['estacion_meridiana', 'nova_austral'],
+  ['canon_oeste', 'nova_austral'],
 ];
 
 const REGION_BY_ID = new Map<RegionId, RegionDef>(PLANET_REGIONS.map((r) => [r.id, r]));
+const AMBER_FRAME = REGION_BY_ID.get('costa_ambar')!.frame;
 
 export function getRegionDef(id: RegionId): RegionDef {
   return REGION_BY_ID.get(id)!;
@@ -405,16 +442,27 @@ function getBasePlanetElevation(unitDir: THREE.Vector3): number {
     }
   }
 
+  // The eastern waterfront faces a shallow basin with a beach and a deeper central channel.
+  if (unitDir.dot(AMBER_FRAME.up) > .84) {
+    const east = unitDir.dot(AMBER_FRAME.right) * PLANET_RADIUS;
+    const south = unitDir.dot(AMBER_FRAME.forward) * PLANET_RADIUS;
+    const shore = Math.hypot((east - 475) / 301, (south + 12 + 28 * Math.sin(east / 92)) / 340);
+    if (shore < 1) {
+      const depth = 1 - smoothstep(.27, 1, shore);
+      h += (-12 - h) * depth;
+    }
+  }
+
   // 3. Carve / bridge connecting great-circle highways cleanly above sea level
   for (let i = 0; i < HIGHWAY_CORRIDORS.length; i++) {
     const hc = HIGHWAY_CORRIDORS[i];
-    const planeDist = Math.abs(x * hc.normal.x + y * hc.normal.y + z * hc.normal.z);
-    if (planeDist > 0.028) continue;
+    const planeDist = Math.abs(x * hc.normal.x + y * hc.normal.y + z * hc.normal.z) * PLANET_RADIUS;
+    if (planeDist > 37) continue;
     const da = Math.acos(clamp(x * hc.a.centerDir.x + y * hc.a.centerDir.y + z * hc.a.centerDir.z, -1, 1));
     const db = Math.acos(clamp(x * hc.b.centerDir.x + y * hc.b.centerDir.y + z * hc.b.centerDir.z, -1, 1));
     if (da + db > hc.spanAngle + 0.05) continue;
 
-    const widthT = 1 - smoothstep(0.008, 0.026, planeDist);
+    const widthT = 1 - smoothstep(11, 36.5, planeDist);
     const t = hc.spanAngle > 1e-4 ? clamp(da / hc.spanAngle, 0, 1) : 0.5;
     const roadH = hc.a.baseElev * (1 - t) + hc.b.baseElev * t;
     // Keep highway bed above ocean surface except let bridges carry road colliders if over sea
@@ -430,6 +478,13 @@ const SITE_GRADES=WORLD_SITE_SPECS.map(([id,x,z])=>{
   const frame=getRegionDef(id).frame;
   const dir=frame.centerDir.clone().multiplyScalar(PLANET_RADIUS).addScaledVector(frame.right,x).addScaledVector(frame.forward,z).normalize();
   return {dir,height:getBasePlanetElevation(dir)};
+});
+const PLAZA_GRADES = (['canon_oeste', 'archipielago_este'] as const).map(id => {
+  const { centerDir: dir, frame } = getRegionDef(id);
+  const nearestSite = SITE_GRADES.reduce((a, b) => dir.dot(a.dir) > dir.dot(b.dir) ? a : b);
+  // Continue the neighbouring site's grade at the plaza centre, with a level town square.
+  const height = (PLANET_RADIUS + nearestSite.height) / dir.dot(nearestSite.dir) - PLANET_RADIUS;
+  return { dir, height, northernFork: id === 'canon_oeste' ? frame.forward : undefined };
 });
 const RELIEF_REGION_BUFFERS = PLANET_REGIONS.map(region => ({
   dir: region.centerDir,
@@ -479,6 +534,16 @@ function getAnalyticElevation(dir:THREE.Vector3):number {
     const plane=(PLANET_RADIUS+grade.height)/dot-PLANET_RADIUS;
     h=h*(1-blend)+plane*blend;
   }
+  for (const plaza of PLAZA_GRADES) {
+    const dot = dir.dot(plaza.dir);
+    if (dot <= Math.cos(170 / PLANET_RADIUS)) continue;
+    const north = plaza.northernFork ? -dir.dot(plaza.northernFork) * PLANET_RADIUS : 0;
+    const extension = 78 * smoothstep(10, 52, north);
+    const blend = 1 - smoothstep(62 + extension, 91 + extension, Math.acos(clamp(dot, -1, 1)) * PLANET_RADIUS);
+    // The square is planar; both branches of the northern fork meet at a shared radial grade.
+    const base = (PLANET_RADIUS + plaza.height) / Math.max(dot, Math.cos(32 / PLANET_RADIUS)) - PLANET_RADIUS;
+    h += (base - h) * blend;
+  }
   if (h > 3.5) {
     const mountain = sampleMountainRise(dir, PLANET_RADIUS);
     if (mountain > 0) h += mountain * smoothstep(3.5, 15, h)
@@ -491,9 +556,10 @@ function getAnalyticElevation(dir:THREE.Vector3):number {
 
 // Physics intersects the exact, cached triangles used by the visible terrain.
 // This also avoids running all region/noise functions for every collision substep.
-export const TERRAIN_WIDTH_SEGMENTS=192;
-export const TERRAIN_HEIGHT_SEGMENTS=128;
+export const TERRAIN_WIDTH_SEGMENTS=256;
+export const TERRAIN_HEIGHT_SEGMENTS=168;
 let terrainVertices:Float32Array|null=null;
+let maxTerrainRadius=PLANET_RADIUS;
 const terrainRay=new THREE.Ray(new THREE.Vector3(),new THREE.Vector3());
 const terrainA=new THREE.Vector3(),terrainB=new THREE.Vector3(),terrainC=new THREE.Vector3(),terrainPoint=new THREE.Vector3();
 let terrainFallbacks=0;
@@ -505,9 +571,16 @@ function ensureTerrainVertices():Float32Array {
     const phi=x/w*Math.PI*2,theta=y/h*Math.PI;
     dir.set(-Math.cos(phi)*Math.sin(theta),Math.cos(theta),Math.sin(phi)*Math.sin(theta));
     const radius=PLANET_RADIUS+getAnalyticElevation(dir),offset=(y*(w+1)+x)*3;
+    maxTerrainRadius=Math.max(maxTerrainRadius,radius);
     vertices[offset]=dir.x*radius;vertices[offset+1]=dir.y*radius;vertices[offset+2]=dir.z*radius;
   }
   terrainVertices=vertices;return vertices;
+}
+/** The hull contains every terrain triangle, including the highest possible crater rim. */
+export function getTerrainOuterRadius():number {
+  ensureTerrainVertices();
+  // TerrainDamage caps crater depth at 9.5 m and adds at most 25.5% at the rim.
+  return maxTerrainRadius+2.5;
 }
 export function createTerrainGeometry():THREE.SphereGeometry {
   const geometry=new THREE.SphereGeometry(PLANET_RADIUS,TERRAIN_WIDTH_SEGMENTS,TERRAIN_HEIGHT_SEGMENTS);
@@ -526,7 +599,7 @@ function sampleTerrainCell(cx:number,cy:number):number {
   let result=cy!==0?sampleTerrainTriangle(a,b,d):NaN;
   if(!Number.isFinite(result)&&cy!==h-1)result=sampleTerrainTriangle(b,c,d);return result;
 }
-export function getPlanetElevation(unitDir:THREE.Vector3):number {
+export function getUndamagedElevation(unitDir:THREE.Vector3):number {
   const vertices=ensureTerrainVertices(),w=TERRAIN_WIDTH_SEGMENTS,h=TERRAIN_HEIGHT_SEGMENTS;
   if(Math.abs(unitDir.y)>.9999999999)return Math.abs(vertices[(unitDir.y>0?0:h*(w+1))*3+1])-PLANET_RADIUS;
   const phi=(Math.atan2(unitDir.z,-unitDir.x)+Math.PI*2)%(Math.PI*2),theta=Math.acos(clamp(unitDir.y,-1,1));
@@ -536,10 +609,17 @@ export function getPlanetElevation(unitDir:THREE.Vector3):number {
   for(const dy of [-1,0,1])for(const dx of [-1,0,1])if(dx||dy){const neighbor=sampleTerrainCell(x+dx,y+dy);if(Number.isFinite(neighbor))return neighbor;}
   terrainFallbacks++;return getAnalyticElevation(unitDir);
 }
+export function getPlanetElevation(unitDir: THREE.Vector3): number {
+  return getUndamagedElevation(unitDir) + terrainDamage.displacement(unitDir);
+}
+
+/** Reserve city platforms, settlements and both verges of intercity roads. */
+export function canExcavateTerrain(dir: THREE.Vector3): boolean {
+  return reliefAwayFromRegions(dir) > 0 && reliefAwayFromHighways(dir) > 0;
+}
 export function getTerrainStats(){return {vertices:(TERRAIN_WIDTH_SEGMENTS+1)*(TERRAIN_HEIGHT_SEGMENTS+1),fallbacks:terrainFallbacks};}
 
-export function getPlanetSurface(unitDir: THREE.Vector3): SurfaceType {
-  const h = getPlanetElevation(unitDir);
+export function getPlanetSurface(unitDir: THREE.Vector3, h = getPlanetElevation(unitDir)): SurfaceType {
   if (h <= SEA_LEVEL + 0.15) return 'water';
   for (let i = 0; i < CITIES.length; i++) {
     const c = PLANET_REGIONS[i];
@@ -588,7 +668,7 @@ export function getCoastalFactorAtPos(pos: THREE.Vector3): number {
 export function getCentralStartWorldPos(): THREE.Vector3 {
   const central = getRegionDef('central');
   const out = new THREE.Vector3();
-  placeOnSphere(central.frame, 18, 0.28, 52, out);
+  placeOnSphere(central.frame, 17.8, 0.28, 37.5, out);
   return out;
 }
 
