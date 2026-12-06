@@ -1,5 +1,19 @@
 # IMPACT: BEYOND — Plan activo
 
+## Fab — actualización del 06/12/2026
+
+[Catálogo maestro](FAB_CATALOGO_MAESTRO.csv): **147 URLs únicas** (137 previas + 10 fichas Free); 12 SELECCIONAR, 34 PROBAR, 73 RESERVAR, 28 DESCARTAR. [Lote 09](FAB_AUDITORIA_LOTE09_2026-12-06.md) documenta altas, cuatro revalidaciones y exclusiones con precio oculto. 141 fichas con gratuidad observada históricamente, tres promociones vigentes y tres caducadas; no significa 147 recursos gratuitos hoy. Los totales inferiores son históricos. No se revalidaron todos los precios.
+
+**Nuevos ensayos opcionales P1:** [Free City & Nature Sounds](https://www.fab.com/listings/15f8225f-057b-4536-af62-7a43ec328632) (46 WAV, 2–3 ambientes para ciudad/malecón); [Mage Collection Samples](https://www.fab.com/listings/78f85a52-4132-4ce1-bb87-0c9e3a45a42a) (10 clips listados, UE5 Mannequin, carga/ráfaga, adaptar H02/H03 sin alterar gameplay); [MC Sample Animation Pack](https://www.fab.com/listings/fba58a40-dc18-475a-b726-b04345f39697) (120+ clips, NoAI, comparar 3–5 para NPC/interacciones); [Free Modular Roads Starter](https://www.fab.com/listings/a377c7c3-13a0-404a-bf8d-a34279b1e500) (14 FBX, probado por autor en Godot, no UE5.8; un cruce si hace falta). Ningún nuevo paquete tiene compatibilidad UE5.8 Windows probada. NPC Vehicle System es solo ejemplo de tutorial, reserva; no reemplazar tráfico actual. Cuatro reservas y dos descartes adicionales en CSV.
+
+**Sin cambio en prioridades:** City Street Props, Modular Urban houses, RamsterZ y Chaos Debris Optimizer Lite siguen Free (fichas directas consultadas 06/12); el optimizador declara 5.7/5.8 Windows, pero solo colecciones planas y con cuello de botella medido. Probar por necesidad concreta, conservar controles, autoridad de daño, física, colisiones, persistencia y rollback. No alterar el plan de fases por el catálogo.
+
+[Oferta oficial](https://www.fab.com/limited-time-free): Modular Subway Tunnels, NPC Eyes Sight PRO y Toy Maker's Workshop siguen hasta **15/12/2026 09:59 ET (10:59 RD)**; mantener selección técnica previa. Las tres ofertas vencidas el 01/12 siguen bloqueadas para adquisición sin propiedad o gratuidad demostrada. Modular City Road Pack y Dynamic Falling & Rolling muestran discrepancias entre índice y ficha directa (compra/precio oculto); no aprobar.
+
+Propiedad/instalación de 147 registros NO_VERIFICADO; prueba NO_EJECUTADO. El navegador exige contexto de origen, no se accedió al editor. No reclamar, comprar, descargar, instalar, entrenar IA ni enviar bytes NoAI a generadores. RD$0, un jugador privado/offline; reutilizar lo máximo y crear lo mínimo.
+
+
+
 ## Fab — actualización del 03/12/2026
 
 [Catálogo maestro](FAB_CATALOGO_MAESTRO.csv): **137 URLs únicas** (127 anteriores + 7 Free público + 3 promociones nuevas); 12 SELECCIONAR, 30 PROBAR, 69 RESERVAR, 26 DESCARTAR. [Lote 08](FAB_AUDITORIA_LOTE08_2026-12-03.md) documenta 3 revalidaciones, 3 vencimientos y 10 nuevas fichas. 131 entradas con Free observado históricamente, 3 promociones vigentes y 3 caducadas; no significa 137 gratuitos actualmente. Totales inferiores son históricos.
