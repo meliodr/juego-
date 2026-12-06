@@ -94,6 +94,7 @@ export interface NpcAgent {
   workDamaged: boolean;
   calmTimer: number;
   curiousTimer: number;
+  incidentPosition?: THREE.Vector3;
   simTier: 'detailed' | 'simplified';
   activityId: string | null; // for rescue mission spawns
   lastGoalTag: string;
@@ -126,7 +127,6 @@ export class NpcSystem {
   private readonly _locPt = new THREE.Vector3();
   private readonly _nearCols: OBBCollider[] = [];
   private readonly _selfIgnore=new Set<string>();
-  private readonly _threatWorld = new THREE.Vector3();
 
   constructor(
     scene: THREE.Scene,
@@ -428,8 +428,8 @@ export class NpcSystem {
     agent.goalNodeId = nodeId;
     agent.blockedEdges.clear();
 
-    // Check if assigned driver vehicle is ready to take them there!
-    if (agent.transportMode === 'vehiculo' && agent.assignedVehicleId) {
+    if (agent.transportMode === 'vehiculo' && agent.assignedVehicleId &&
+      (agent.cityId !== 'central' || this.vehicles.isParkingNode(this.navNodes.get(nodeId)?.roadNodeId))) {
       const veh = this.vehicles.vehicles.find((v) => v.id === agent.assignedVehicleId);
       if (veh && (veh.mode === 'stopped' || veh.mode === 'physics') && veh.damageState !== 'disabled') {
         if (agent.position.distanceTo(veh.position) < 42) {
@@ -453,13 +453,13 @@ export class NpcSystem {
 
   /** Localized threat reaction (<= radius meters, NEVER planet-wide!) */
   public notifyThreat(threatPos: THREE.Vector3, radius = 30): void {
-    this._threatWorld.copy(threatPos);
     const rSq = radius * radius;
     for (const a of this.agents) {
-      if (a.activityId || a.state === 'need_help' || a.state === 'carried' || a.state === 'rescued') continue;
+      if (a.activityId || a.state === 'need_help' || a.state === 'carried' || a.state === 'rescued' || a.state === 'conduciendo') continue;
       if (a.position.distanceToSquared(threatPos) > rSq) continue;
 
       if (a.role === 'emergencias') {
+        (a.incidentPosition ??= new THREE.Vector3()).copy(threatPos);
         a.state = 'despejando_incidente';
         a.calmTimer = 10.0;
         const safeRoad = this.navNodes.get(a.workNodeId);
@@ -693,9 +693,9 @@ export class NpcSystem {
       } else if (a.state === 'refugiado' || a.state === 'apartandose') {
         moveSpeed = a.state === 'refugiado' ? 4.8 : 3.2;
       } else if (a.state === 'despejando_incidente') {
-        const distInc = a.position.distanceTo(this._threatWorld);
-        if (distInc > 8.5) {
-          this._dir.subVectors(this._threatWorld, a.position).addScaledVector(a.up, -this._dir.dot(a.up));
+        const incident = a.incidentPosition;
+        if (incident && a.position.distanceToSquared(incident) > 8.5 ** 2) {
+          this._dir.subVectors(incident, a.position).addScaledVector(a.up, -this._dir.dot(a.up));
           if (this._dir.lengthSq() > 0.01) a.forward.copy(this._dir.normalize());
           moveSpeed = 3.8;
         }
@@ -1002,8 +1002,16 @@ export class NpcSystem {
       a.workDamaged = st.workDamaged;
       a.rerouteCount = st.rerouteCount;
       a.state = st.state === 'conduciendo' ? 'caminando' : st.state;
+      const wasReactingToIncident = a.state === 'despejando_incidente' || a.state === 'refugiado';
+      if (wasReactingToIncident) {
+        a.state = 'caminando';
+        a.calmTimer = 0;
+        a.incidentPosition = undefined;
+        a.lastGoalTag = '';
+      }
       if (st.targetNodeId && this.navNodes.has(st.targetNodeId)) {
         a.targetNodeId = st.targetNodeId;
+        if (wasReactingToIncident) a.currentNodeId = st.targetNodeId;
         const n = this.navNodes.get(st.targetNodeId)!;
         a.position.copy(n.pos);
         a.up.copy(n.up);

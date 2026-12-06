@@ -450,6 +450,10 @@ export class VehicleSystem {
     disposeOwnedHierarchy(v.mesh,this.bodywork.geometry,new Set([this.bodywork.alloy,this.sharedWheelMat,this.sharedGlassMat,this.sharedHeadMat,this.sharedTailMat]));
   }
 
+  public isParkingNode(id: string | undefined): boolean {
+    return id !== undefined && this.roadNodes.get(id)?.parking === true;
+  }
+
   public assignDriver(
     vehicleId: string,
     npcId: string,

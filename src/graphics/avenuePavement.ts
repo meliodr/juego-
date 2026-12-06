@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 
+export const INNER_ZEBRA = { start: 35, end: 38.3 } as const;
+
 export function avenuePavement() {
   const width = 512, height = 896;
   const stone = '#aaa69a';
@@ -79,8 +81,8 @@ export function avenuePavement() {
     for (let y = 0; y < height; y++) {
       const z = centerZ - 18 + y * 36 / height;
       const dist = Math.abs(z);
-      if (crossing && dist >= 38.3 && dist <= 61.7) continue;
-      if (crossing && ((dist > 35 && dist < 38.3) || (dist > 61.7 && dist < 65))) {
+      if (crossing && dist >= INNER_ZEBRA.end && dist <= 61.7) continue;
+      if (crossing && ((dist > INNER_ZEBRA.start && dist < INNER_ZEBRA.end) || (dist > 61.7 && dist < 65))) {
         ctx.fillStyle = '#c9c9b8';
         for (let x = 28; x < width-28; x += 25) ctx.fillRect(x, y, 12, 1);
         continue;

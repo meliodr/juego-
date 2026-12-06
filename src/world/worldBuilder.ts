@@ -3,7 +3,7 @@ import { addInteriorFloors } from './interiorFloors';
 import { addTreeGrates } from './treeGrates';
 import { addCentralSideStreets, CENTRAL_LOW_BLOCKS } from './centralSideStreets';
 import { fitStreetBay } from '../graphics/streetBay';
-import { alignPromenadePavers, avenuePavement } from '../graphics/avenuePavement';
+import { alignPromenadePavers, avenuePavement, INNER_ZEBRA } from '../graphics/avenuePavement';
 import { makeFrontage, type FrontageStyle } from '../graphics/frontage';
 import { getProceduralTextures } from '../graphics/textures';
 import { CityId, ColliderTag, RegionId, SurfaceType } from '../types';
@@ -336,26 +336,34 @@ export function buildWorld(
     npcs.addNavNodeOnFrame(f, regionId, cityId, hStop, 'bus_stop', 12, 0.25, 8, rC);
     npcs.addNavNodeOnFrame(f, regionId, cityId, hEmerg, 'emergency_base', -26, 0.25, -6, rW);
 
-    npcs.addNavNodeOnFrame(f, regionId, cityId, swN, 'crosswalk', 0, 0.25, -36, rN);
-    npcs.addNavNodeOnFrame(f, regionId, cityId, swS, 'crosswalk', 0, 0.25, 36, rS);
+    const crossingZ = cityId === 'central' ? (INNER_ZEBRA.start + INNER_ZEBRA.end) / 2 : 36;
+    const connectCrosswalk = (center: string, z: number, east: string, west: string, road: string) => {
+      npcs.addNavNodeOnFrame(f, regionId, cityId, center, 'crosswalk', 0, .25, z, road);
+      for (const [side, destination] of [[1, east], [-1, west]] as const) {
+        let approach = destination;
+        if (cityId === 'central') {
+          approach = `${center}_${side > 0 ? 'east' : 'west'}`;
+          npcs.addNavNodeOnFrame(f, regionId, cityId, approach, 'sidewalk', side * (CENTRAL_AVENUE.width / 2 + 4), .25, z);
+          npcs.connectNav(destination, approach);
+        }
+        npcs.connectNav(approach, center);
+      }
+    };
     npcs.addNavNodeOnFrame(f, regionId, cityId, swE, 'sidewalk', 24, 0.25, 14, rE);
     npcs.addNavNodeOnFrame(f, regionId, cityId, swW, 'sidewalk', -24, 0.25, -14, rW);
 
     // Connect two independent sidewalk loops
     npcs.connectNav(hHome, hStop, true);
     npcs.connectNav(hStop, hShop, true);
-    npcs.connectNav(hShop, swN, true);
-    npcs.connectNav(swN, hWork, true);
-
-    npcs.connectNav(hHome, swS, true);
-    npcs.connectNav(swS, hPark, true);
+    connectCrosswalk(swN, -crossingZ, hShop, hWork, rN);
+    connectCrosswalk(swS, crossingZ, hHome, hPark, rS);
     npcs.connectNav(hPark, hEmerg, true);
     npcs.connectNav(hEmerg, swW, true);
     npcs.connectNav(swW, hWork, true);
 
     npcs.connectNav(hHome, swE, true);
     npcs.connectNav(swE, hShop, true);
-    npcs.connectNav(hShop, hPark, true);
+    if (cityId !== 'central') npcs.connectNav(hShop, hPark, true);
 
     npcs.addActivitySpot(hShop, cityId, 'comercio', 3);
     npcs.addActivitySpot(hPark, cityId, 'conversar', 4);
