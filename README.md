@@ -1,5 +1,16 @@
 # IMPACT: BEYOND
 
+## Fab — actualización del 09/12/2026
+
+[Catálogo maestro](docs/FAB_CATALOGO_MAESTRO.csv): **155 URLs únicas** (147 previas + 8 fichas Free; base original 52), 12 SELECCIONAR, 36 PROBAR, 77 RESERVAR, 30 DESCARTAR. [Lote 10](docs/FAB_AUDITORIA_LOTE10_2026-12-09.md) registra altas, ocho revalidaciones y exclusiones. 149 fichas con Free observado históricamente, tres promociones vigentes y tres vencidas; no afirmar gratuidad actual de todo el catálogo. Totales inferiores son históricos.
+
+**Ensayos opcionales P1:** [Loot Drops VFX](https://www.fab.com/listings/9036618c-f389-4551-9494-93b4bad2d1a3), seis presets Niagara, autor declara UE5.8 probado (Windows no especificado, Generated=Yes), solo una señal de objetivo/incidente si falta legibilidad, no sistema de loot; [Blue Robot Warrior](https://www.fab.com/listings/d7720035-5a16-499f-91bc-4bd87929c1b4), ocho clips FBX, comparar con Sci Fi Robot 13 si falta enemigo melee, sin desarme ni 5.8 confirmado. Synty Sidekick Starter + plugin, ambos Free y NoAI, en reserva como pareja por estilo y dependencia; no comprar DLC. Commercial Modular y Emote Pack en reserva. Mushroom Demon (solo idle) y Robot 3D free (rig/animaciones no confirmados) descartados.
+
+P0 ciudad: City Street Props y Modular Urban houses siguen Free. También se revalidaron Chaos Debris Optimizer Lite, RamsterZ, Mage, Free City & Nature Sounds, City Sample y City Sample Vehicles. No alterar prioridades existentes, preservar gameplay y rollback. Chaos Lite solo colecciones planas, limpieza incondicional; evaluar con cuello de botella medido. [Promociones](https://www.fab.com/limited-time-free) sin cambios hasta 15/12/2026 09:59 ET (10:59 RD); mantener bloqueo de adquisición de tres ofertas vencidas el 01/12 sin propiedad/precio cero demostrado.
+
+155/155 reclamado e instalado NO_VERIFICADO, prueba propia NO_EJECUTADO: error de contexto de navegador de origen, sin editor. Sin comprar, reclamar, descargar, instalar, entrenar IA ni enviar archivos NoAI a generadores. RD$0, privado/offline; reutilizar lo máximo y crear lo mínimo.
+
+
 ## Fab — actualización del 06/12/2026
 
 [Catálogo maestro](docs/FAB_CATALOGO_MAESTRO.csv): **147 URLs únicas** (137 previas + 10 fichas Free); 12 SELECCIONAR, 34 PROBAR, 73 RESERVAR, 28 DESCARTAR. [Lote 09](docs/FAB_AUDITORIA_LOTE09_2026-12-06.md) documenta altas, cuatro revalidaciones y exclusiones con precio oculto. 141 fichas con gratuidad observada históricamente, tres promociones vigentes y tres caducadas; no significa 147 recursos gratuitos hoy. Los totales inferiores son históricos. No se revalidaron todos los precios.
