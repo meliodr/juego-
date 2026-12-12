@@ -1,5 +1,16 @@
 # AGENTS.md — IMPACT: BEYOND
 
+## Fab — actualización del 12/12/2026
+
+[Catálogo maestro](docs/FAB_CATALOGO_MAESTRO.csv): **165 URLs únicas** (155 previas + 10 fichas Free; base 52), 12 SELECCIONAR, 39 PROBAR, 82 RESERVAR, 32 DESCARTAR. [Lote 11](docs/FAB_AUDITORIA_LOTE11_2026-12-12.md): altas, cinco fichas previas revalidadas y tres promociones comprobadas. 159 registros con Free observado históricamente, tres promociones vigentes y tres vencidas registradas; totales inferiores son históricos. No se revalidó el inventario completo.
+
+**Ensayos opcionales P1:** [MetaHuman Crowd Sample](https://www.fab.com/listings/5f481d73-afb1-4d94-ba6e-7cabf5d296fa), referencia oficial de Collections/Instances, comparar 20/50/100 NPC visuales con baseline sin sustituir NPC interactivos; [Commercial Airplane](https://www.fab.com/listings/607848dd-a6a6-47a6-b522-8b018e976174?lang=en), FBX de avión comercial, probar un actor aéreo con colisiones y escala, no garantiza rig/físicas; [5 Free Space Skyboxes](https://www.fab.com/listings/fa967387-60e4-42ab-adcd-2b08ac520db2), proyecto UE5.6 y panoramas, comparar una textura reducida 2K/4K con Starfield FREE; no planeta jugable. Ninguno probado en UE5.8 Windows. Cinco reservas y dos descartes adicionales. NO FACE Hypercar V2 excluido: índice Free pero ficha Buy now/precio oculto. No sustituir sistemas funcionales.
+
+P0 urbano permanece: City Street Props y Modular Urban houses Free. City Sample Crowds revalidado Free/Allows AI=Yes (antes No; verificar términos de edición adquirida, no enviar archivos previamente NoAI a modelos). Chaos Debris Optimizer Lite y Realtime Destructible Mesh siguen Free; probar solo por necesidad y con medición. [Promociones](https://www.fab.com/limited-time-free) hasta 15/12/2026 09:59 ET (10:59 RD), sin cambio; mantener bloqueo de adquisiciones de ofertas vencidas sin propiedad/precio cero demostrado.
+
+165/165 reclamado/instalado NO_VERIFICADO; prueba propia NO_EJECUTADO. Error de acceso al contexto del navegador de origen, sin editor. RD$0, juego privado offline un jugador; no comprar/reclamar/descargar/instalar, entrenar IA ni enviar assets NoAI a generadores. Reutilizar lo máximo y crear lo mínimo; proteger gameplay y rollback.
+
+
 ## Fab — actualización del 09/12/2026
 
 [Catálogo maestro](docs/FAB_CATALOGO_MAESTRO.csv): **155 URLs únicas** (147 previas + 8 fichas Free; base original 52), 12 SELECCIONAR, 36 PROBAR, 77 RESERVAR, 30 DESCARTAR. [Lote 10](docs/FAB_AUDITORIA_LOTE10_2026-12-09.md) registra altas, ocho revalidaciones y exclusiones. 149 fichas con Free observado históricamente, tres promociones vigentes y tres vencidas; no afirmar gratuidad actual de todo el catálogo. Totales inferiores son históricos.
