@@ -1,5 +1,15 @@
 # IMPACT: BEYOND — Selección activa de Fab para Codex
 
+## Fab — actualización del 15/12/2026
+
+[Catálogo maestro](FAB_CATALOGO_MAESTRO.csv): **170 UUID únicos** (165 previos + 5 fichas Free; base 52), 12 SELECCIONAR, 41 PROBAR, 85 RESERVAR, 32 DESCARTAR. [Lote 12](FAB_AUDITORIA_LOTE12_2026-12-15.md): cinco altas, ocho revalidaciones y tres ofertas con fecha límite hoy; los totales anteriores son históricos. No se revalidó el catálogo completo.
+
+**P1 opcional:** [Footstep System Lite](https://www.fab.com/listings/a590fe62-bbb6-4ee6-9bde-971ca77589df) (UE5.8 Win64 declarado, 72 WAV, seis MetaSounds; Generated=Yes), solo si falta feedback de pasos, no duplicar ruido/percepción/anim notifies; [Fantasy Professions & Locomotion](https://www.fab.com/listings/aab373d1-6b57-46a8-930c-6d5db72d044e) (116 clips, Manny/Quinn, NoAI, 5.x declarado), comparar 3–5 clips civiles con MC Sample/MoCap Online. Golem, Destructible Cave Generator Lite y Free Magic Niagara quedan en reserva; no sustituir Chaos, vuelo o planeta. Ninguno probado por nosotros.
+
+P0 urbano sin cambios: City Street Props y Modular Urban houses siguen Free. También Chaos Debris Optimizer Lite, City Sample, Buildings, Vehicles, Game Animation Sample y Vehicle Variety Pack. [Ofertas](https://www.fab.com/limited-time-free) de túneles, percepción NPC y taller terminan **15/12/2026 09:59 ET / 10:59 RD**; bloquear adquisición tras plazo hasta comprobar propiedad o precio cero actual. No se confirmó nueva tanda. NO FACE Hypercar y Free Niagara Pack excluidos por Buy now/precio oculto; otras exclusiones en lote.
+
+170/170 reclamado/instalado NO_VERIFICADO; prueba propia NO_EJECUTADO. Error de contexto de navegador de origen, sin editor. RD$0, privado offline; no comprar/reclamar/descargar/instalar, entrenar IA ni enviar NoAI a generadores. Reutilizar lo máximo y crear lo mínimo; conservar gameplay, rollback y plan activo.
+
 ## Fab — actualización del 12/12/2026
 
 [Catálogo maestro](FAB_CATALOGO_MAESTRO.csv): **165 URLs únicas** (155 previas + 10 fichas Free; base 52), 12 SELECCIONAR, 39 PROBAR, 82 RESERVAR, 32 DESCARTAR. [Lote 11](FAB_AUDITORIA_LOTE11_2026-12-12.md): altas, cinco fichas previas revalidadas y tres promociones comprobadas. 159 registros con Free observado históricamente, tres promociones vigentes y tres vencidas registradas; totales inferiores son históricos. No se revalidó el inventario completo.
