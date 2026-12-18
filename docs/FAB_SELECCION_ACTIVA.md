@@ -1,5 +1,15 @@
 # IMPACT: BEYOND — Selección activa de Fab para Codex
 
+## Fab — actualización del 18/12/2026
+
+[Catálogo maestro](FAB_CATALOGO_MAESTRO.csv): **178 UUID únicos** (170 previos + 5 Free + 3 ofertas; base 52), 12 SELECCIONAR, 43 PROBAR, 90 RESERVAR, 33 DESCARTAR. [Lote 13](FAB_AUDITORIA_LOTE13_2026-12-18.md) registra altas, tres revalidaciones y tres vencimientos. 169 fichas con Free observado históricamente, tres ofertas actuales y seis vencidas registradas; no afirmar gratuidad actual de todo el catálogo. Totales inferiores son históricos.
+
+**P1 opcional:** [Modular Gas Station Free](https://www.fab.com/listings/1c3bafcb-4ec6-485b-8a96-ae667877b4e7) (35 props, Lumen/colisiones, autor prueba UE5.5–5.8, Windows no indicado), una marquesina/surtidor si faltan; no comprar pack completo. [Terrain Designer](https://www.fab.com/listings/8df69780-9090-457a-8ab3-551ea57cdcbd) (5.8 Win64 editor-only declarado, NoAI/Generated=Yes), comparar Landscape nativo en ensayo 4033 o menor si necesario; no reemplazar planeta ni Chaos, no enviar contenido a generadores. MK4, Badlands y Rain Market en reserva. P0 City Street Props y Modular Urban houses, y Chaos Debris Optimizer Lite, siguen Free. Mantener prioridades técnicas, contratos, rollback y plan activo.
+
+[Promoción oficial](https://www.fab.com/limited-time-free) hasta **29/12/2026 09:59 ET / 10:59 RD**: Frostscape (reserva para bioma S9, NoAI), Inspection System Pro (reserva, S8/S10 sin sustituir HUD/rueda), VLGS 2D Sidescroller (descartar). Fichas muestran precio oculto; no confirmar cero en sesión. Túneles, NPC Eyes Sight PRO y Toy Maker's Workshop vencieron 15/12 y muestran Buy now; bloquear adquisición junto con ofertas vencidas 01/12 hasta demostrar propiedad o precio cero. No aprobar Arghanion Flight System (precio oculto), ni Locomotion Framework Template (plugin obligatorio sin precio cero confirmado).
+
+Reclamado/instalado NO_VERIFICADO; prueba propia NO_EJECUTADO. Navegador exige contexto de origen; sin editor. RD$0, privado offline, un jugador; no comprar/reclamar/descargar/instalar, entrenar IA ni enviar NoAI a programas generativos. Reutilizar lo máximo y crear lo mínimo.
+
 ## Fab — actualización del 15/12/2026
 
 [Catálogo maestro](FAB_CATALOGO_MAESTRO.csv): **170 UUID únicos** (165 previos + 5 fichas Free; base 52), 12 SELECCIONAR, 41 PROBAR, 85 RESERVAR, 32 DESCARTAR. [Lote 12](FAB_AUDITORIA_LOTE12_2026-12-15.md): cinco altas, ocho revalidaciones y tres ofertas con fecha límite hoy; los totales anteriores son históricos. No se revalidó el catálogo completo.
