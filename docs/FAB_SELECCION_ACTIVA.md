@@ -1,5 +1,18 @@
 # IMPACT: BEYOND — Selección activa de Fab para Codex
 
+## Fab — actualización del 21/12/2026
+
+[Catálogo maestro](FAB_CATALOGO_MAESTRO.csv): **182 UUID únicos** (178 anteriores + 4 Free; base 52), 12 SELECCIONAR, 45 PROBAR, 92 RESERVAR, 33 DESCARTAR. [Lote 14](FAB_AUDITORIA_LOTE14_2026-12-21.md) registra altas, 11 fichas Free revalidadas, tres ofertas vigentes y tres vencidas reconsultadas. 173 fichas con Free observado históricamente, tres ofertas vigentes y seis vencidas; no afirmar gratuidad actual de todo el catálogo. Totales anteriores son históricos.
+
+**P1 opcional por necesidad:** [FREE Cobalt VFX Starter](https://www.fab.com/listings/54dc02d6-e709-4e10-9a13-4739074a042f) (36 sistemas Niagara, WAV e iconos, UE5.8 declarado, Windows no indicado); comparar un rayo y proyectil con Magic Energy/Niagara Examples, sin modificar daño H02/H03. [Bubba The Handyman](https://www.fab.com/listings/ebc0bd15-ada8-4df0-9401-c2d3d8c551dc?lang=es-mx) (NPC modular realista, NoAI, versión 5.8 Win64 no confirmada), solo un trabajador si falta variedad. [MetaRoad Free](https://www.fab.com/listings/a425c08b-d82a-4b42-ab94-101c3eb23f28) en reserva: un cruce y bake a malla si la necesidad aparece; no comprar Pro ni usar MCP, 5.8 Win64 no confirmado. Clear Noon en reserva, cielo fijo no sustituye ciclo día/noche.
+
+P0 City Street Props y Modular Urban houses siguen Free. Chaos Debris Optimizer Lite ahora declara 5.7/5.8/5.9 Win64, mismas limitaciones de colecciones planas; no cambiar de motor, solo comparar si existe cuello de botella medido. GeoForgeRuntime sigue Free (5.7/5.8 declarados, voxel), reserva sin sustituir planeta. Mantener prioridades, contratos y rollback.
+
+[Promoción oficial](https://www.fab.com/limited-time-free) hasta **29/12/2026 09:59 ET / 10:59 RD**: Frostscape RESERVAR, Inspection System Pro RESERVAR, VLGS 2D Sidescroller DESCARTAR. No se verificó precio en sesión privada. Túneles, NPC Eyes Sight PRO y Toy Maker's Workshop siguen vencidos (15/12), Buy now con importe oculto; bloquear adquisición de ofertas vencidas hasta demostrar propiedad o precio cero.
+
+182/182 reclamado/instalado NO_VERIFICADO; prueba propia NO_EJECUTADO. Navegador exige contexto de origen, sin editor. RD$0, privado offline, un jugador; no comprar/reclamar/descargar/instalar, entrenar IA ni enviar NoAI a programas generativos. Reutilizar lo máximo y crear lo mínimo.
+
+
 ## Fab — actualización del 18/12/2026
 
 [Catálogo maestro](FAB_CATALOGO_MAESTRO.csv): **178 UUID únicos** (170 previos + 5 Free + 3 ofertas; base 52), 12 SELECCIONAR, 43 PROBAR, 90 RESERVAR, 33 DESCARTAR. [Lote 13](FAB_AUDITORIA_LOTE13_2026-12-18.md) registra altas, tres revalidaciones y tres vencimientos. 169 fichas con Free observado históricamente, tres ofertas actuales y seis vencidas registradas; no afirmar gratuidad actual de todo el catálogo. Totales inferiores son históricos.
